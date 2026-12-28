@@ -577,10 +577,7 @@ class TicketControlView(discord.ui.LayoutView):
     def __init__(self):
         super().__init__(timeout=None)
         self.add_item(box(
-            md(f"# {em('pp_ticket')}Atendimento Aberto"),
-            discord.ui.Separator(),
-            md("> Descreva sua solicitação e, ao terminar, clique em **Finalizar Atendimento**:"),
-            discord.ui.Separator(),
+            md(f"## {em('pp_ticket')}Atendimento Aberto\nDescreva sua solicitação."),
             discord.ui.ActionRow(CloseTicketButton())
         ))
 
@@ -1132,6 +1129,8 @@ class MiddlemanFeeRangeModal(PanelModal):
 # ============================================================
 negotiations = {}
 
+CONFIRMATION_PAUSE = 3  # segundos entre a segunda confirmação e o pagamento
+
 INACTIVITY_STAGES = {
     "add_participant", "transition_participant_added", "roles", "transition_item",
     "item", "transition_amount", "amount", "transition_review", "review"
@@ -1242,10 +1241,7 @@ def add_participant_view(ticket_code=None):
     select.callback = participant_selected
     add_id_button = AddParticipantByIdButton("Adicionar Por ID", "middleman:add_id")
     return layout(
-        md(f"# {em('pp_participante')}Adicionar Participante"),
-        discord.ui.Separator(),
-        md("> Selecione a outra pessoa da negociação ou informe o ID dela:"),
-        discord.ui.Separator(),
+        md(f"## {em('pp_participante')}Adicionar Participante\nSelecione a pessoa ou informe o ID."),
         discord.ui.ActionRow(select),
         discord.ui.ActionRow(add_id_button),
         timeout=3600
@@ -1253,13 +1249,10 @@ def add_participant_view(ticket_code=None):
 
 def role_layout(channel_id):
     data = negotiations[channel_id]
-    payer = f"<@{data['payer']}>" if data["payer"] else "Aguardando seleção"
-    receiver = f"<@{data['receiver']}>" if data["receiver"] else "Aguardando seleção"
+    payer = f"<@{data['payer']}>" if data["payer"] else "—"
+    receiver = f"<@{data['receiver']}>" if data["receiver"] else "—"
     return layout(
-        md(f"# {em('pp_ticket')}Solicitação De Middleman 1/2"),
-        discord.ui.Separator(),
-        md(f"> Escolha sua função e confira antes de continuar:\n- **Pagador:** {payer}\n- **Recebedor:** {receiver}"),
-        discord.ui.Separator(),
+        md(f"## {em('pp_ticket')}Escolha Sua Função\n**Pagador:** {payer}\n**Recebedor:** {receiver}"),
         discord.ui.ActionRow(
             MiddlemanRoleButton(channel_id, "payer", "Sou O Pagador"),
             MiddlemanRoleButton(channel_id, "receiver", "Sou O Recebedor")
@@ -1269,14 +1262,11 @@ def role_layout(channel_id):
 
 def transaction_details_layout(channel_id):
     data = negotiations[channel_id]
-    item = data["item"] or "Aguardando o recebedor informar o item"
-    amount = data["amount"] or "Aguardando o pagador informar o valor"
+    item = data["item"] or "—"
+    amount = data["amount"] or "—"
     return layout(
-        md(f"## {em('pp_conferir')}Solicitação De Middleman 2/2"),
-        discord.ui.Separator(),
-        md("**Informações Da Negociação**\n> Confira o item e o valor antes de continuar:\n\n"
-           f"* **Item:** {discord.utils.escape_markdown(item)}\n"
-           f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(amount))}"),
+        md(f"## {em('pp_conferir')}Negociação\n**Item:** {discord.utils.escape_markdown(item)}\n"
+           f"**Valor:** {discord.utils.escape_markdown(format_brl_display(amount))}"),
         timeout=3600
     )
 
@@ -1284,9 +1274,7 @@ def transaction_details_layout(channel_id):
 def item_prompt_layout(channel_id):
     data = negotiations[channel_id]
     return layout(
-        md(f"# {em('pp_editar')}Informar Item Da Negociação"),
-        discord.ui.Separator(),
-        md("> Envie neste canal o item que será vendido:"),
+        md(f"## {em('pp_editar')}Item\nEnvie o item que será vendido."),
         timeout=3600, mention=f"<@{data['receiver']}>"
     )
 
@@ -1294,9 +1282,7 @@ def item_prompt_layout(channel_id):
 def amount_prompt_layout(channel_id):
     data = negotiations[channel_id]
     return layout(
-        md(f"# {em('pp_valor')}Informar Valor Da Negociação"),
-        discord.ui.Separator(),
-        md("> Envie neste canal o valor total da negociação:"),
+        md(f"## {em('pp_valor')}Valor\nEnvie o valor da negociação."),
         timeout=3600, mention=f"<@{data['payer']}>"
     )
 
@@ -1390,8 +1376,8 @@ def calculate_middleman_fee(guild_id, amount_text):
     return Decimal("0.00"), "Sem faixa configurada para este valor", f"R$ {money_text(net)}"
 
 
-def summary_layout(channel_id, include_actions=False):
-    """Resumo somente informativo; a confirmação fica em uma mensagem separada."""
+def summary_layout(channel_id):
+    """Resumo do que será confirmado; sai do canal quando o painel de pagamento aparece."""
     d = negotiations[channel_id]
     guild_id = get_ticket(channel_id)["guild_id"]
     fee_decimal, fee_label, _net_label = calculate_middleman_fee(guild_id, d["amount"])
@@ -1400,46 +1386,47 @@ def summary_layout(channel_id, include_actions=False):
     if payments.enabled(guild_id):
         charge = payments.summary_lines(int(base * 100), int(fee_decimal * 100))
     else:
-        charge = (f"* **Taxa Do Middleman:** {fee_label}\n"
-                  f"* **Total Da Cobrança (Valor + Taxa):** R$ {money_text(total_due)}")
+        charge = f"**Taxa MM:** {fee_label}\n**Total:** R$ {money_text(total_due)}"
     return layout(
-        md(f"# {em('pp_ticket')}Resumo Do Serviço"),
-        discord.ui.Separator(),
-        md("**Dados Da Negociação**\n> Confira os dados informados:\n\n"
-           f"* **Pagador:** <@{d['payer']}>\n"
-           f"* **Recebedor:** <@{d['receiver']}>\n"
-           f"* **Item/Produto:** {discord.utils.escape_markdown(str(d['item']))}\n"
-           f"* **Valor Informado:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}"),
-        discord.ui.Separator(),
-        md("**Cobrança**\n> Valores calculados pela tabela de taxas:\n\n" + charge)
+        md(f"## {em('pp_ticket')}Resumo\n"
+           f"**Pagador:** <@{d['payer']}>\n"
+           f"**Recebedor:** <@{d['receiver']}>\n"
+           f"**Produto:** {discord.utils.escape_markdown(str(d['item']))}\n"
+           f"**Valor:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}\n"
+           + charge)
     )
 
 
-def confirmation_layout(channel_id, mention_text=None, include_actions=True):
-    """Mensagem independente para confirmação individual do pagador e recebedor."""
-    d = negotiations[channel_id]
-    confirmed = d.setdefault("attendance_confirmed", set())
-    payer_ok = d["payer"] in confirmed
-    receiver_ok = d["receiver"] in confirmed
-    components = [
-        md(f"## {em('pp_confirmar')}Confirmação {int(payer_ok) + int(receiver_ok)}/2"),
-        discord.ui.Separator(),
-        md("> Os dois participantes precisam confirmar a negociação:\n\n"
-           f"* **Pagador:** <@{d['payer']}> ({'confirmado' if payer_ok else 'pendente'})\n"
-           f"* **Recebedor:** <@{d['receiver']}> ({'confirmado' if receiver_ok else 'pendente'})"),
-        discord.ui.Separator(),
-    ]
-    if include_actions:
-        components.extend([
-            md("-# A próxima etapa começa após as duas confirmações."),
-            discord.ui.ActionRow(
-                WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar"),
-                WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar")
-            )
-        ])
-    else:
-        components.append(md("-# Confirmado. Aguardando a próxima etapa."))
-    return layout(*components, timeout=3600 if include_actions else None)
+def confirmation_layout(channel_id):
+    return layout(
+        md(f"## {em('pp_confirmar')}Confirmação da Solicitação\n"
+           "Confirme ou cancele a solicitação de atendimento de Middleman."),
+        discord.ui.ActionRow(
+            WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar"),
+            WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar")
+        ),
+        timeout=3600
+    )
+
+
+def confirmation_registered_layout(user_id):
+    return layout(md(f"## Confirmação Registrada\n<@{user_id}> confirmou a solicitação de atendimento de MM."))
+
+
+async def finish_confirmation(channel, data):
+    """Depois das duas confirmações: limpa as mensagens da etapa e abre o pagamento."""
+    async def remove(messages):
+        await delete_messages_slowly(messages, "Não foi possível apagar uma mensagem de confirmação.")
+        for message in messages:
+            data.get("stage_messages", {}).pop(message.id, None)
+
+    await asyncio.sleep(CONFIRMATION_PAUSE)  # dá tempo de ler a segunda confirmação
+    await remove(list(data.pop("confirmation_messages", {}).values()))
+    data["workflow_message"] = None
+    # O resumo só sai se o painel de pagamento, que repete os valores, foi mesmo publicado.
+    if await payments.on_confirmed(channel, data) and data.get("summary_message"):
+        await remove([data["summary_message"]])
+        data["summary_message"] = None
 
 async def track_stage_message(data, message):
     """Registra uma mensagem pertencente à etapa atual para removê-la na transição."""
@@ -1572,9 +1559,7 @@ async def grant_ticket_access(interaction, member):
 
 def participant_added_layout(member):
     return layout(
-        md(f"## {em('pp_participante')}Participante Adicionado"),
-        discord.ui.Separator(),
-        md(f"{member.mention} foi adicionado ao ticket de Middleman."),
+        md(f"## {em('pp_participante')}Participante Adicionado\n{member.mention}"),
         timeout=30
     )
 
@@ -1775,9 +1760,16 @@ class WorkflowActionButton(discord.ui.Button):
                 all_confirmed = participants.issubset(confirmed)
                 if all_confirmed:
                     data["stage"] = "confirmed"
-                await interaction.response.edit_message(
-                    view=confirmation_layout(self.channel_id, include_actions=not all_confirmed)
-                )
+                # A mensagem com botões vira o registro; assim não sobra botão antigo.
+                messages = data.setdefault("confirmation_messages", {})
+                await interaction.response.edit_message(view=confirmation_registered_layout(interaction.user.id))
+                messages[interaction.message.id] = interaction.message
+                await track_stage_message(data, interaction.message)
+                if not all_confirmed:
+                    prompt = await interaction.channel.send(view=confirmation_layout(self.channel_id))
+                    messages[prompt.id] = prompt
+                    data["workflow_message"] = prompt
+                    await track_stage_message(data, prompt)
                 if all_confirmed:
                     cfg = get_config(interaction.guild.id)
                     await send_log(
@@ -1789,8 +1781,7 @@ class WorkflowActionButton(discord.ui.Button):
                         f"• **Item:** {data['item']}\n• **Valor:** {format_brl_display(data['amount'])}",
                         ticket_code=data.get("ticket_code"), title="Confirmação Do Middleman Concluída", icon="pp_confirmar"
                     )
-                    await payments.on_confirmed(interaction.channel, data)
-
+                    await finish_confirmation(interaction.channel, data)
 
 
 @bot.event
@@ -2325,10 +2316,7 @@ async def close_ticket(interaction: discord.Interaction):
             display = member.name if member else "Usuário Discord"
             receipt_lines.append(f"{em('an_usuario')}**{label}:** {discord.utils.escape_markdown(display)} (`{uid}`)")
     receipt_view = layout(
-        md(f"# {em('an_ingresso')}Atendimento Concluído!"),
-        discord.ui.Separator(),
-        md("> Olá, o seu atendimento foi finalizado. Guarde o código para falar com o suporte:"),
-        discord.ui.Separator(),
+        md(f"## {em('an_ingresso')}Atendimento Concluído"),
         md("\n".join(receipt_lines))
     )
     for uid in participants:
@@ -2445,7 +2433,7 @@ async def pular_etapa(interaction: discord.Interaction):
             "Esta etapa antiga foi concluída. Abra uma nova negociação para testar o novo fluxo.", ephemeral=True
         )
     elif stage == "confirmed":
-        return await update_workflow_message(interaction, confirmation_layout(channel_id, include_actions=False))
+        return await interaction.response.send_message("A negociação já foi confirmada.", ephemeral=True)
     else:
         return await interaction.response.send_message(
             "Não foi possível identificar a etapa atual deste ticket.", ephemeral=True

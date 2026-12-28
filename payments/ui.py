@@ -25,12 +25,12 @@ SIM = "AMBIENTE DE SIMULAÇÃO"
 PURPLE, GREEN, RED, AMBER = 0x9D00FF, 0x2ECC71, 0xE74C3C, 0xF1C40F
 STATUS = {
     "pending": ("Aguardando pagamento", AMBER),
-    "paid": ("PAGAMENTO APROVADO — AGUARDANDO ENTREGA", GREEN),
-    "delivered": ("AGUARDANDO CONFIRMAÇÃO DO COMPRADOR", GREEN),
-    "released": ("Entrega confirmada, saldo liberado", GREEN),
-    "disputed": ("Negociação em disputa", RED),
+    "paid": ("Aprovado", GREEN),
+    "delivered": ("Entregue, aguardando o comprador", GREEN),
+    "released": ("Concluída", GREEN),
+    "disputed": ("Em disputa", RED),
     "refunded": ("Reembolsado", RED),
-    "cancelled": ("Cobrança cancelada", RED),
+    "cancelled": ("Cancelada", RED),
 }
 WITHDRAWAL_STATUS = {"pending": "Aguardando processamento", "paid": "Concluído"}
 KEY_LABELS = {"cpf": "CPF", "cnpj": "CNPJ", "email": "E-mail", "phone": "Telefone", "evp": "Chave aleatória"}
@@ -80,7 +80,7 @@ async def resend_loop():
     while not bot.is_closed():
         try:
             for row in service.db.all(
-                    "SELECT id FROM transactions WHERE (status IN ('paid','released','refunded')"
+                    "SELECT id FROM transactions WHERE (status IN ('paid','released','refunded','disputed')"
                     " AND COALESCE(announced,'') != status) OR id IN (SELECT transaction_id FROM disputes WHERE notified=0)"
                     " LIMIT 20"):
                 await sync(row["id"])
@@ -107,12 +107,11 @@ async def on_channel_deleted(channel_id):
 
 def summary_lines(price_cents, mm_fee_cents):
     """Linhas de cobrança do resumo do ticket: a única taxa é a do Middleman."""
-    return (f"* **Taxa Do Middleman:** {brl(mm_fee_cents)}\n"
-            f"* **Total Da Cobrança (Valor + Taxa):** {brl(price_cents + mm_fee_cents)}\n-# {SIM}")
+    return f"**Taxa MM:** {brl(mm_fee_cents)}\n**Total:** {brl(price_cents + mm_fee_cents)}\n-# {SIM}"
 
 
 async def on_confirmed(channel, data):
-    """Chamado quando pagador e recebedor confirmam a negociação."""
+    """Chamado quando pagador e recebedor confirmam a negociação. True se o painel de pagamento saiu."""
     if not channel.guild or not enabled(channel.guild.id):
         return
     price = parse_cents(data["amount"])
@@ -127,6 +126,7 @@ async def on_confirmed(channel, data):
     except PaymentError as exc:
         return await channel.send(view=notice("Cobrança Não Disponível", str(exc), RED))
     await sync(tx_id)
+    return bool(service.tx(tx_id)["message_id"])
 
 
 # ============================================================
@@ -140,14 +140,19 @@ def icon(name):
     return premium.EMOJIS.get(name)
 
 
-def box(*items, colour=PURPLE, timeout=None):
+def box(*items, colour=PURPLE, timeout=None, ref=None):
     view = discord.ui.LayoutView(timeout=timeout)
-    view.add_item(discord.ui.Container(text(f"-# {SIM}"), *items, accent_colour=discord.Colour(colour)))
+    header = f"-# {SIM}" + (f" · {ref}" if ref else "")
+    view.add_item(discord.ui.Container(text(header), *items, accent_colour=discord.Colour(colour)))
     return view
 
 
-def notice(title, body, colour=PURPLE):
-    return box(text(f"## {title}"), discord.ui.Separator(), text(body[:3800]), colour=colour)
+def notice(title, body=None, colour=PURPLE, ref=None, buttons=(), timeout=None):
+    """Mensagem padrão: título curto, no máximo uma linha de descrição e os botões."""
+    items = [text(f"## {title}" + (f"\n{body[:3800]}" if body else ""))]
+    if buttons:
+        items.append(discord.ui.ActionRow(*buttons))
+    return box(*items, colour=colour, ref=ref, timeout=timeout)
 
 
 def safe(value):
@@ -159,48 +164,46 @@ def stamp(iso):
 
 
 def charge_view(row):
+    """Mensagem original do pagamento; é editada conforme o estado muda."""
+    ref = row["ticket_code"]
+    if row["status"] in ("paid", "delivered", "released"):
+        return notice("Pagamento Aprovado", "Pagamento confirmado. O comprador já pode receber o produto.", GREEN, ref)
     label, colour = STATUS[row["status"]]
-    title = f"{icon('pp_valor') or ''} Pagamento Da Negociação".strip()
-    items = [
-        text(f"## {title}\n**Status:** {label}"),
-        discord.ui.Separator(),
-        text(f"* **Produto:** {safe(row['product'])[:900]}\n"
-             f"* **Pagador:** <@{row['buyer_id']}>\n"
-             f"* **Recebedor:** <@{row['seller_id']}>\n"
-             f"* **Valor Do Produto:** {brl(row['price_cents'])}\n"
-             f"* **Taxa Do Middleman:** {brl(row['mm_fee_cents'])}\n"
-             f"* **Total A Pagar:** **{brl(row['total_cents'])}**"),
-        text(f"-# {row['ticket_code']}, transação #{row['id']}"),
-    ]
+    items = [text(
+        f"## Pagamento\n**Produto:** {safe(row['product'])[:900]}\n**Valor:** {brl(row['price_cents'])}\n"
+        f"**Taxa MM:** {brl(row['mm_fee_cents'])}\n**Total:** {brl(row['total_cents'])}\n**Status:** {label}")]
     if row["status"] == "pending":
-        items += [
-            discord.ui.Separator(),
-            text(f"**PIX Copia E Cola (fictício, não pague)**\n```\n{row['pix_code']}\n```"),
-            discord.ui.ActionRow(PayButton("qr", row["id"]), PayButton("copy", row["id"]), PayButton("check", row["id"])),
-        ]
-    return box(*items, colour=colour)
+        items += [text(f"```\n{row['pix_code']}\n```"), discord.ui.ActionRow(
+            PayButton("qr", row["id"]), PayButton("copy", row["id"]), PayButton("check", row["id"]))]
+    return box(*items, colour=colour, ref=ref)
 
 
-def paid_view(row):
-    return box(
-        text("## PAGAMENTO RECEBIDO COM SUCESSO!"),
-        discord.ui.Separator(),
-        text(f"Pagamento simulado e aprovado.\n<@{row['seller_id']}>, você já pode entregar o produto.\n"
-             f"<@{row['buyer_id']}>, você já pode receber o produto.\n\n**PAGAMENTO APROVADO — AGUARDANDO ENTREGA.**"),
-        text("-# O comprador só deve confirmar depois de receber e conferir o produto."),
-        discord.ui.ActionRow(PayButton("deliver", row["id"]), PayButton("confirm", row["id"]),
-                             PayButton("dispute", row["id"])),
-        colour=GREEN)
+def delivery_view(row):
+    return notice("Confirmação de Entrega", "O comprador deve confirmar o recebimento do produto.", GREEN,
+                  row["ticket_code"], buttons=[PayButton("confirm", row["id"]), PayButton("deliver", row["id"]),
+                                               PayButton("dispute", row["id"])])
+
+
+def flow_view(row, phase):
+    """Segunda mensagem do ticket: pede a entrega e depois vira o resultado, sem botões antigos."""
+    if phase == "paid":
+        return delivery_view(row)
+    if phase == "released":
+        return notice("Negociação Concluída", f"{release_reason(row)} O saldo está disponível para o vendedor.",
+                      GREEN, row["ticket_code"])
+    if phase == "disputed":
+        return notice("Em Disputa", "O saldo fica bloqueado até a decisão da equipe.", RED, row["ticket_code"])
+    return notice("Negociação Reembolsada", "O valor não será repassado ao vendedor.", RED, row["ticket_code"])
 
 
 BUTTONS = {  # ação -> (rótulo, estilo, emoji)
-    "qr": ("Ver QR Code", discord.ButtonStyle.secondary, "ic_imagem"),
-    "copy": ("Copiar Código PIX", discord.ButtonStyle.primary, "pp_confirmar"),
-    "check": ("Verificar Pagamento", discord.ButtonStyle.secondary, "pp_conferir"),
-    "deliver": ("Marcar Como Entregue", discord.ButtonStyle.secondary, "pp_ticket"),
-    "confirm": ("Confirmar Recebimento Do Produto", discord.ButtonStyle.success, "pp_confirmar"),
-    "confirm_yes": ("Sim, Recebi O Produto", discord.ButtonStyle.danger, "pp_confirmar"),
-    "dispute": ("Pedir Análise", discord.ButtonStyle.danger, "pp_cancelar"),
+    "qr": ("QR Code", discord.ButtonStyle.secondary, "ic_imagem"),
+    "copy": ("Copiar PIX", discord.ButtonStyle.primary, "pp_confirmar"),
+    "check": ("Verificar pagamento", discord.ButtonStyle.secondary, "pp_conferir"),
+    "deliver": ("Entreguei", discord.ButtonStyle.secondary, "pp_ticket"),
+    "confirm": ("Confirmar Recebimento", discord.ButtonStyle.success, "pp_confirmar"),
+    "confirm_yes": ("Sim, recebi", discord.ButtonStyle.danger, "pp_confirmar"),
+    "dispute": ("Disputa", discord.ButtonStyle.danger, "pp_cancelar"),
 }
 
 
@@ -242,19 +245,17 @@ async def handle_button(interaction, action, tx_id):
         raise PaymentError("Somente os participantes desta negociação podem usar este botão.")
 
     if action == "qr":
-        return await reply(interaction, "A imagem do QR Code estará disponível na futura integração com a gateway. "
-                                        "Nesta simulação não existe pagamento real.")
+        return await reply(interaction, "QR Code disponível na futura integração com a gateway.")
     if action == "copy":
         if row["status"] != "pending":
             raise PaymentError("Esta cobrança não está mais aberta.")
-        return await reply(interaction, f"```\n{row['pix_code']}\n```Use o botão de copiar do bloco acima.")
+        return await reply(interaction, f"```\n{row['pix_code']}\n```")
     if action == "check":
         return await reply(interaction, f"Status: {STATUS[row['status']][0]}.")
     if action == "deliver":
         service.mark_delivered(tx_id, user)
         await interaction.response.send_message(view=notice(
-            "Produto Entregue", f"<@{row['seller_id']}> marcou a entrega.\n<@{row['buyer_id']}>, confira o produto "
-            "e clique em **Confirmar Recebimento**, ou em **Pedir Análise** se houver problema."))
+            "Produto Entregue", f"<@{row['buyer_id']}>, confirme o recebimento."))
         return await sync(tx_id)
     if action == "confirm":
         if user != row["buyer_id"]:
@@ -263,8 +264,8 @@ async def handle_button(interaction, action, tx_id):
             raise PaymentError("Esta negociação não está aguardando a sua confirmação.")
         view = discord.ui.View(timeout=120)
         view.add_item(PayButton("confirm_yes", tx_id))
-        return await reply(interaction, f"Você recebeu o produto? Confirmar libera {brl(row['seller_cents'])} "
-                           "ao vendedor e não pode ser desfeito.", view=view)
+        return await reply(interaction, f"Liberar {brl(row['seller_cents'])} ao vendedor? Não dá para desfazer.",
+                           view=view)
     if action == "confirm_yes":
         service.confirm_receipt(tx_id, user)
         await interaction.response.edit_message(content=f"-# {SIM}\nRecebimento confirmado.", view=None)
@@ -275,7 +276,7 @@ async def handle_button(interaction, action, tx_id):
         return await interaction.response.send_modal(DisputeModal(tx_id))
 
 
-class DisputeModal(discord.ui.Modal, title="Pedir Análise"):
+class DisputeModal(discord.ui.Modal, title="Disputa"):
     reason = discord.ui.TextInput(label="O que aconteceu?", style=discord.TextStyle.paragraph,
                                   min_length=10, max_length=1000)
 
@@ -288,9 +289,7 @@ class DisputeModal(discord.ui.Modal, title="Pedir Análise"):
             service.open_dispute(self.tx_id, interaction.user.id, str(self.reason))
         except PaymentError as exc:
             return await reply(interaction, str(exc))
-        await interaction.response.send_message(view=notice(
-            "Negociação Em Disputa", f"<@{interaction.user.id}> pediu análise. O saldo fica bloqueado até a equipe decidir.",
-            RED))
+        await reply(interaction, "Análise aberta.")
         await sync(self.tx_id)
 
 
@@ -322,21 +321,13 @@ async def sync(tx_id):
             await show_charge(channel, row)
             phase = "paid" if row["status"] == "delivered" else row["status"]
             announced = row["announced"] or ""
-            view = None
-            if phase == "paid" and announced not in ("paid", "disputed"):
-                view = paid_view(row)
-            elif phase == "released" and announced != "released":
-                view = notice("PRODUTO RECEBIDO COM SUCESSO!",
-                              f"{release_reason(row)}\nO valor de {brl(row['seller_cents'])} foi liberado para a carteira "
-                              f"de <@{row['seller_id']}>. Consulte com `/carteira`.", GREEN)
-            elif phase == "refunded" and announced != "refunded":
-                view = notice("Negociação Reembolsada", "O valor não será repassado ao vendedor.", RED)
-            if view:
-                await channel.send(view=view)
+            if phase in ("paid", "released", "disputed", "refunded") and phase != announced:
+                await show_flow(channel, row, phase)
             service.db.run("UPDATE transactions SET announced=? WHERE id=?", phase, tx_id)
             if phase == "released" and announced != "released":
                 await send_dm(row["seller_id"], notice(
-                    "Saldo Liberado", f"{row['ticket_code']}: {brl(row['seller_cents'])} disponível na sua carteira.", GREEN))
+                    "Negociação Concluída", f"{brl(row['seller_cents'])} disponível na sua carteira.", GREEN,
+                    row["ticket_code"]))
         except discord.HTTPException:
             log.exception("Não foi possível atualizar o ticket da transação %s.", tx_id)
 
@@ -345,10 +336,10 @@ def release_reason(row):
     move = service.db.one("SELECT actor_id FROM wallet_transactions WHERE ref_type='transaction' AND ref_id=?"
                           " AND kind='released'", str(row["id"]))
     if service.db.one("SELECT 1 FROM disputes WHERE transaction_id=? AND resolution='release'", row["id"]):
-        return "A análise terminou a favor do vendedor."
+        return "Análise concluída."
     if move and move["actor_id"] != row["buyer_id"]:
-        return "Entrega simulada por um administrador."
-    return "O comprador confirmou o recebimento."
+        return "Entrega simulada."
+    return "O recebimento foi confirmado."
 
 
 async def show_charge(channel, row):
@@ -360,6 +351,18 @@ async def show_charge(channel, row):
             pass
     message = await channel.send(view=charge_view(row), allowed_mentions=NO_PING)
     service.db.run("UPDATE transactions SET message_id=? WHERE id=?", message.id, row["id"])
+
+
+async def show_flow(channel, row, phase):
+    view = flow_view(row, phase)
+    if row["flow_message_id"]:
+        try:
+            await channel.get_partial_message(row["flow_message_id"]).edit(view=view, allowed_mentions=NO_PING)
+            return
+        except discord.NotFound:
+            pass
+    message = await channel.send(view=view, allowed_mentions=NO_PING)
+    service.db.run("UPDATE transactions SET flow_message_id=? WHERE id=?", message.id, row["id"])
 
 
 async def send_dm(user_id, view):
@@ -386,10 +389,9 @@ async def notify_staff(row):
     for dispute in pending:
         title = "Ticket Apagado Com Valor Reservado" if dispute["origin"] == "system" else "Nova Disputa"
         view = notice(title, f"{' '.join(f'<@&{r}>' for r in roles)}\n"
-                      f"* **Transação:** #{row['id']} ({row['ticket_code']})\n* **Ticket:** <#{row['channel_id']}>\n"
-                      f"* **Comprador:** <@{row['buyer_id']}>\n* **Vendedor:** <@{row['seller_id']}>\n"
-                      f"* **Valor:** {brl(row['seller_cents'])}\n* **Motivo:** {safe(dispute['reason'])}\n"
-                      f"* **Data:** {stamp(dispute['created_at'])}", RED)
+                      f"<#{row['channel_id']}> · #{row['id']} · {brl(row['seller_cents'])}\n"
+                      f"<@{row['buyer_id']}> → <@{row['seller_id']}>\n**Motivo:** {safe(dispute['reason'])}",
+                      RED, row["ticket_code"])
         await channel.send(view=view, allowed_mentions=discord.AllowedMentions(
             everyone=False, users=False, roles=[discord.Object(r) for r in roles]))
         service.db.run("UPDATE disputes SET notified=1 WHERE id=?", dispute["id"])
@@ -409,22 +411,24 @@ def wallet_view(user_id):
         "withdraw_reserved": "Saque solicitado", "withdraw_paid": "Saque concluído",
     }
     lines = []
-    for entry in service.statement(user_id):
+    for entry in service.statement(user_id, limit=5):
         deltas = [entry[k] for k in ("available_delta", "pending_delta", "withdrawing_delta")]
         value = next((d for d in deltas if d), 0)
         lines.append(f"* {stamp(entry['created_at'])} {kinds.get(entry['kind'], entry['kind'])}: {brl(value)}")
     withdrawals = [f"* #{w['id']} {brl(w['amount_cents'])}: {WITHDRAWAL_STATUS[w['status']]}" for w in service.db.all(
         "SELECT * FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 5", user_id)]
-    body = (f"* **Disponível:** {brl(wallet['available_cents'])}\n"
-            f"* **Pendente (aguardando o comprador):** {brl(wallet['pending_cents'])}\n"
-            f"* **Em Processamento (saque):** {brl(wallet['withdrawing_cents'])}\n"
-            f"* **Total Recebido:** {brl(wallet['received_cents'])}\n"
-            f"* **Total Sacado:** {brl(wallet['withdrawn_cents'])}")
-    return box(
-        text(f"## {icon('pp_valor') or ''} Minha Carteira"), discord.ui.Separator(), text(body),
-        discord.ui.Separator(), text("**Saques**\n" + ("\n".join(withdrawals) or "Nenhum saque.")),
-        discord.ui.Separator(), text("**Movimentações**\n" + ("\n".join(lines) or "Nenhuma movimentação.")),
-        text("-# Use /sacar para retirar o saldo disponível. Todo o saldo é fictício."))
+    body = (f"**Disponível:** {brl(wallet['available_cents'])}\n**Pendente:** {brl(wallet['pending_cents'])}\n"
+            f"**Em saque:** {brl(wallet['withdrawing_cents'])}\n**Recebido:** {brl(wallet['received_cents'])}\n"
+            f"**Sacado:** {brl(wallet['withdrawn_cents'])}")
+    history = []
+    if withdrawals:
+        history.append("**Saques**\n" + "\n".join(withdrawals))
+    if lines:
+        history.append("**Histórico**\n" + "\n".join(lines))
+    items = [text(f"## Carteira\n{body}")]
+    if history:
+        items += [discord.ui.Separator(), text("\n".join(history))]
+    return box(*items)
 
 
 @app_commands.command(name="carteira", description="[SIMULAÇÃO] Consulta seu saldo e histórico de vendas.")
@@ -450,37 +454,33 @@ async def sacar(interaction: discord.Interaction, valor: str, tipo: app_commands
     except PaymentError as exc:
         return await reply(interaction, str(exc))
 
-    view = discord.ui.View(timeout=120)
-    confirm = discord.ui.Button(label="Confirmar Saque", style=discord.ButtonStyle.success, emoji=icon("pp_confirmar"))
+    confirm = discord.ui.Button(label="Confirmar", style=discord.ButtonStyle.success, emoji=icon("pp_confirmar"))
     cancel = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.secondary)
+    view = withdrawal_request(quote["amount_cents"], "Aguardando confirmação", buttons=[confirm, cancel])
 
     async def on_confirm(click):
         view.stop()
         try:
             row = service.request_withdrawal(quote)
-            message = (f"Saque #{row['id']} registrado: **{WITHDRAWAL_STATUS[row['status']]}**.\n"
-                       "Um administrador conclui com /simular_saque.")
         except PaymentError as exc:
-            message = str(exc)
-        await click.response.edit_message(content=f"-# {SIM}\n{message}", view=None)
+            return await click.response.edit_message(view=notice("Saque Não Registrado", str(exc), RED))
+        await click.response.edit_message(view=withdrawal_request(
+            row["amount_cents"], WITHDRAWAL_STATUS[row["status"]], ref=f"Saque #{row['id']}"))
 
     async def on_cancel(click):
         view.stop()
-        await click.response.edit_message(content=f"-# {SIM}\nSaque cancelado.", view=None)
+        await click.response.edit_message(view=notice("Saque Cancelado"))
 
     confirm.callback, cancel.callback = on_confirm, on_cancel
-    view.add_item(confirm)
-    view.add_item(cancel)
-    await reply(interaction, (
-        f"**Resumo do saque fictício**\n* Valor debitado: {brl(quote['amount_cents'])} (sem taxa)\n"
-        f"* Chave ({KEY_LABELS[quote['pix_key_type']]}): {safe(quote['pix_key'])}\n\nNenhum PIX real será enviado."),
-        view=view)
+    await interaction.response.send_message(view=view, ephemeral=True)
+
+
+def withdrawal_request(amount_cents, status, **kwargs):
+    return notice("Solicitar Saque", f"**Valor:** {brl(amount_cents)}\n**Status:** {status}", **{"timeout": 120, **kwargs})
 
 
 def withdrawal_notice(row):
-    return notice("Atualização Do Seu Saque",
-                  f"Saque #{row['id']} de {brl(row['amount_cents'])}: **{WITHDRAWAL_STATUS[row['status']]}**.\n"
-                  "Nenhum dinheiro real foi transferido.", GREEN)
+    return notice("Saque Concluído", "Seu saque foi processado com sucesso.", GREEN, f"Saque #{row['id']}")
 
 
 # ============================================================
@@ -553,7 +553,7 @@ class FinanceView(discord.ui.LayoutView):
         select.callback = chosen
         body = section_text(guild_id, section, page)[:3500]
         self.add_item(discord.ui.Container(
-            text(f"-# {SIM}\n## {SECTIONS[section]}"), discord.ui.Separator(), text(body), discord.ui.Separator(),
+            text(f"-# {SIM}\n## {SECTIONS[section]}"), text(body), discord.ui.Separator(),
             discord.ui.ActionRow(select),
             discord.ui.ActionRow(
                 self.button("Anterior", lambda i: self.show(i, page=max(0, page - 1))),
@@ -685,7 +685,7 @@ async def consultar_transacao(interaction, reference):
     disputes = service.db.all("SELECT * FROM disputes WHERE transaction_id=? ORDER BY id", row["id"])
     lines = [f"**{row['ticket_code']}, transação #{row['id']}**", f"* Status: {STATUS[row['status']][0]}",
              f"* Produto: {safe(row['product'])[:300]}", f"* Pagador: <@{row['buyer_id']}>",
-             f"* Recebedor: <@{row['seller_id']}>", f"* Produto: {brl(row['price_cents'])}",
+             f"* Recebedor: <@{row['seller_id']}>", f"* Valor: {brl(row['price_cents'])}",
              f"* Taxa do Middleman: {brl(row['mm_fee_cents'])}", f"* Total: {brl(row['total_cents'])}",
              f"* Ticket: <#{row['channel_id']}>", f"* Criada: {stamp(row['created_at'])}"]
     if row["paid_at"]:

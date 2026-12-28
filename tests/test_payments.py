@@ -221,26 +221,53 @@ class DiscordAndBot(Base):
         await command.callback(interaction, reference)
         return self.answer(interaction)
 
-    async def test_charge_only_after_both_participants_confirm(self):
+    async def test_confirmation_flow_cleans_up_and_opens_payment(self):
         data = {"payer": BUYER, "receiver": SELLER, "stage": "review", "item": "Skin", "amount": "R$ 35,00",
                 "ticket_code": "MM-000009"}
-        with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
-                mock.patch.object(main, "confirmation_layout"), mock.patch.object(main, "mark_ticket_activity"), \
-                mock.patch.object(main, "send_log", mock.AsyncMock()):
-            button = main.WorkflowActionButton(CHANNEL, "confirm_attendance", "Confirmar")
-            await button.callback(self.interaction(BUYER))
-            self.assertIsNone(self.service.current(CHANNEL))
-            await button.callback(self.interaction(SELLER))
-        row = self.service.current(CHANNEL)
-        self.assertEqual((row["status"], row["price_cents"], row["message_id"]), ("pending", 3500, 555))
+        deleted = []
 
-    async def test_screens_are_marked_and_have_no_gateway_fee(self):
+        def message(number):
+            item = SimpleNamespace(id=number)
+            item.delete = mock.AsyncMock(side_effect=lambda: deleted.append(number))
+            return item
+
+        summary = message(1)
+        data["summary_message"] = summary
+        data["stage_messages"] = {1: summary}
+        self.sent.side_effect = [message(n) for n in (3, 4)]
+        with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "CONFIRMATION_PAUSE", 0), \
+                mock.patch.object(main, "mark_ticket_activity"), mock.patch.object(main, "send_log", mock.AsyncMock()), \
+                mock.patch.object(main, "get_ticket", return_value={"guild_id": GUILD}):
+            button = main.WorkflowActionButton(CHANNEL, "confirm_attendance", "Confirmar")
+            first = self.interaction(BUYER)
+            first.message = message(2)
+            await button.callback(first)
+            self.assertIsNone(self.service.current(CHANNEL))
+            self.assertIn(f"<@{BUYER}> confirmou a solicitação de atendimento de MM.",
+                          rendered(first.response.edit_message.call_args.kwargs["view"]))
+            prompt = rendered(self.sent.call_args.kwargs["view"])
+            self.assertIn("Confirmação da Solicitação", prompt)
+            self.assertNotIn("Taxa", prompt)
+            second = self.interaction(SELLER)
+            second.message = message(3)
+            await button.callback(second)
+            self.assertIn(f"<@{SELLER}> confirmou", rendered(second.response.edit_message.call_args.kwargs["view"]))
+        row = self.service.current(CHANNEL)
+        self.assertEqual((row["status"], row["price_cents"], row["message_id"]), ("pending", 3500, 4))
+        self.assertEqual(sorted(deleted), [1, 2, 3])
+
+    async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())
         charge = rendered(ui.charge_view(row))
-        for part in (ui.SIM, "Ver QR Code", "Copiar Código PIX", "Verificar Pagamento", row["pix_code"]):
+        for part in ("## Pagamento", "Taxa MM", "QR Code", "Copiar PIX", "Verificar pagamento", row["pix_code"]):
             self.assertIn(part, charge)
-        screens = [charge, rendered(ui.paid_view(row)), rendered(ui.wallet_view(SELLER)),
-                   ui.summary_lines(3500, 200)]
+        for removed in ("Pagador", "Recebedor"):
+            self.assertNotIn(removed, charge)
+        approved = rendered(ui.charge_view(self.service.simulate_payment(row["id"], ADMIN, GUILD)))
+        self.assertEqual(approved.strip(), f"-# {ui.SIM} · MM-000001\n## Pagamento Aprovado\n"
+                                   "Pagamento confirmado. O comprador já pode receber o produto.")
+        screens = [charge, approved, rendered(ui.delivery_view(row)), rendered(ui.wallet_view(SELLER)),
+                   ui.summary_lines(3500, 200), rendered(ui.withdrawal_request(100, "x"))]
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
         for screen in screens:
             self.assertIn(ui.SIM, screen)
@@ -267,6 +294,7 @@ class DiscordAndBot(Base):
 
     async def test_complete_flow(self):
         tx = self.negotiation()
+        self.sent.side_effect = [SimpleNamespace(id=n) for n in range(555, 565)]
         await ui.sync(tx)
         self.assertIn("aprovado", await self.command(ui.simular_pagamento, "MM-000001"))
         self.assertTrue(self.edit.called)  # painel original atualizado
@@ -279,9 +307,12 @@ class DiscordAndBot(Base):
         self.assertIn("não está pendente", await self.command(ui.simular_saque, str(row["id"])))
         self.assertIn("MM-000001", await self.command(ui.consultar_transacao, f"#{tx}"))
         self.assertEqual(self.wallet()["withdrawn_cents"], 3500)
-        notices = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
-        self.assertEqual(sum("PRODUTO RECEBIDO" in n for n in notices), 1)
-        self.assertEqual(sum("PAGAMENTO RECEBIDO" in n for n in notices), 1)
+        posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
+        self.assertEqual(len(posted), 2)  # painel de pagamento e confirmação de entrega
+        self.assertIn("O comprador deve confirmar o recebimento do produto.", posted[1])
+        final = rendered(self.edit.call_args.kwargs["view"])
+        self.assertIn("Negociação Concluída\nO recebimento foi confirmado. O saldo está disponível", final)
+        self.assertNotIn("Confirmar Recebimento", final)
 
     async def test_setup_needs_no_credentials_and_uses_separate_database(self):
         ui.service = None
