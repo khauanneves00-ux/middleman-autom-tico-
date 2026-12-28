@@ -1129,8 +1129,6 @@ class MiddlemanFeeRangeModal(PanelModal):
 # ============================================================
 negotiations = {}
 
-CONFIRMATION_PAUSE = 3  # segundos entre a segunda confirmação e o pagamento
-
 INACTIVITY_STAGES = {
     "add_participant", "transition_participant_added", "roles", "transition_item",
     "item", "transition_amount", "amount", "transition_review", "review"
@@ -1409,23 +1407,28 @@ def confirmation_layout(channel_id):
     )
 
 
-def confirmation_registered_layout(user_id):
-    return layout(md(f"## Confirmação Registrada\n<@{user_id}> confirmou a solicitação de atendimento de MM."))
+def confirmation_response_layout(user_id, cancelled=False):
+    """Resposta separada: a mensagem de confirmação original nunca é editada."""
+    title, verb, icon, colour = (
+        ("Solicitação Cancelada", "cancelou", "pp_cancelar", 0xFF0000) if cancelled
+        else ("Solicitação Confirmada", "confirmou", "pp_confirmar", ACCENT_COLOR))
+    return layout(md(f"## {em(icon)}{title}\nO usuário <@{user_id}> {verb} a solicitação de atendimento de Middleman."),
+                  colour=colour)
+
+
+def keep_confirmation_message(data, message):
+    """Tira a mensagem de confirmação de tudo o que apaga mensagens de etapa."""
+    data.get("stage_messages", {}).pop(message.id, None)
+    data["workflow_message"] = None
 
 
 async def finish_confirmation(channel, data):
-    """Depois das duas confirmações: limpa as mensagens da etapa e abre o pagamento."""
-    async def remove(messages):
-        await delete_messages_slowly(messages, "Não foi possível apagar uma mensagem de confirmação.")
-        for message in messages:
-            data.get("stage_messages", {}).pop(message.id, None)
-
-    await asyncio.sleep(CONFIRMATION_PAUSE)  # dá tempo de ler a segunda confirmação
-    await remove(list(data.pop("confirmation_messages", {}).values()))
-    data["workflow_message"] = None
+    """Depois das duas confirmações: abre o pagamento."""
     # O resumo só sai se o painel de pagamento, que repete os valores, foi mesmo publicado.
-    if await payments.on_confirmed(channel, data) and data.get("summary_message"):
-        await remove([data["summary_message"]])
+    summary = data.get("summary_message")
+    if await payments.on_confirmed(channel, data) and summary:
+        await delete_messages_slowly([summary], "Não foi possível apagar o resumo da negociação.")
+        data.get("stage_messages", {}).pop(summary.id, None)
         data["summary_message"] = None
 
 async def track_stage_message(data, message):
@@ -1732,44 +1735,39 @@ class WorkflowActionButton(discord.ui.Button):
 
         if data.get("stage") != "review":
             return await interaction.response.send_message(
-                "Esta confirmação não está mais ativa.", ephemeral=True
+                "A negociação já foi confirmada." if data.get("stage") == "confirmed"
+                else "Esta confirmação não está mais ativa.", ephemeral=True
             )
 
-        if self.action == "cancel_attendance":
-            data["stage"] = "cancelled"
-            view = log_components_view(
-                "Solicitação Cancelada", f"<@{interaction.user.id}> cancelou a solicitação de Middleman.",
-                icon="pp_cancelar", colour=0xFF0000)
-            await update_workflow_message(interaction, view)
-            return
+        confirmation_lock = data.setdefault("confirmation_lock", asyncio.Lock())
+        async with confirmation_lock:
+            if data.get("stage") != "review":
+                return await interaction.response.send_message(
+                    "Esta confirmação não está mais ativa.", ephemeral=True
+                )
+            # Uma resposta por participante, seja confirmação ou cancelamento.
+            confirmed = data.setdefault("attendance_confirmed", set())
+            if interaction.user.id in confirmed:
+                return await interaction.response.send_message(
+                    "Sua confirmação já foi registrada.", ephemeral=True
+                )
 
-        if self.action == "confirm_attendance":
-            confirmation_lock = data.setdefault("confirmation_lock", asyncio.Lock())
-            async with confirmation_lock:
-                if data.get("stage") != "review":
-                    return await interaction.response.send_message(
-                        "Esta etapa já foi concluída. Aguarde a próxima etapa.", ephemeral=True
-                    )
-                confirmed = data.setdefault("attendance_confirmed", set())
-                if interaction.user.id in confirmed:
-                    return await interaction.response.send_message(
-                        "Sua confirmação já foi registrada.", ephemeral=True
-                    )
+            if self.action == "cancel_attendance":
+                data["stage"] = "cancelled"
+                keep_confirmation_message(data, interaction.message)
+                await interaction.response.send_message(
+                    view=confirmation_response_layout(interaction.user.id, cancelled=True))
+                return
+
+            if self.action == "confirm_attendance":
                 confirmed.add(interaction.user.id)
                 participants = {data["payer"], data["receiver"]}
                 all_confirmed = participants.issubset(confirmed)
                 if all_confirmed:
                     data["stage"] = "confirmed"
-                # A mensagem com botões vira o registro; assim não sobra botão antigo.
-                messages = data.setdefault("confirmation_messages", {})
-                await interaction.response.edit_message(view=confirmation_registered_layout(interaction.user.id))
-                messages[interaction.message.id] = interaction.message
-                await track_stage_message(data, interaction.message)
-                if not all_confirmed:
-                    prompt = await interaction.channel.send(view=confirmation_layout(self.channel_id))
-                    messages[prompt.id] = prompt
-                    data["workflow_message"] = prompt
-                    await track_stage_message(data, prompt)
+                    keep_confirmation_message(data, interaction.message)
+                await interaction.response.send_message(
+                    view=confirmation_response_layout(interaction.user.id))
                 if all_confirmed:
                     cfg = get_config(interaction.guild.id)
                     await send_log(
