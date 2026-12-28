@@ -51,6 +51,26 @@ PREFIX = "!"  # Reservado para futuros comandos prefixados.
 ACCENT_COLOR = 0x9D00FF  # Roxo padrão da identidade visual.
 GAP = discord.SeparatorSpacing.large
 
+# Descrição padrão da central: um texto só, editável por inteiro no painel.
+# Emojis do bot são escritos como :nome: e trocados pelo emoji na hora de montar a mensagem.
+SECTION_LINES = (
+    ":an_documento: **Termos:** Consulte os termos do serviço antes de solicitar um Middleman.\n"
+    ":pp_conferir: **Regras:** Conheça as regras que valem durante toda a negociação.\n"
+    ":pp_valor: **Taxas:** Veja quanto é cobrado pela intermediação."
+)
+DEFAULT_PANEL_DESCRIPTION = (
+    "Negocie com mais segurança usando nosso serviço de Middleman. "
+    "Nossa equipe acompanha a intermediação do início ao fim.\n\n" + SECTION_LINES
+)
+EMPTY_TEXT = {
+    "main": DEFAULT_PANEL_DESCRIPTION,
+    "terms": "Os termos do serviço ainda não foram configurados.",
+    "rules": "As regras do serviço ainda não foram configuradas.",
+    "fees": "As informações sobre as taxas ainda não foram configuradas.",
+}
+# Limite do Discord é 4000 por mensagem; a folga é para o cabeçalho do editor, que mostra a prévia junto.
+MAX_PUBLIC_TEXT = 3500
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
@@ -172,6 +192,11 @@ def init_database():
         conn.execute("UPDATE guild_config SET middleman_rules = '' WHERE middleman_rules = ?", (
             "Nunca conclua a negociação fora do atendimento. Confira os participantes, o item e o valor antes de confirmar. A equipe não se responsabiliza por acordos feitos fora do processo de intermediação.",
         ))
+        if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+            conn.execute(
+                "UPDATE guild_config SET middleman_panel_description = "
+                "TRIM(middleman_panel_description) || char(10) || char(10) || ?", (SECTION_LINES,))
+            conn.execute("PRAGMA user_version = 1")
         columns = [row[1] for row in conn.execute("PRAGMA table_info(open_tickets)").fetchall()]
         if "ticket_code" not in columns:
             conn.execute("ALTER TABLE open_tickets ADD COLUMN ticket_code TEXT")
@@ -179,7 +204,8 @@ def init_database():
 
 def ensure_config(guild_id: int):
     with db_connect() as conn:
-        conn.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (guild_id,))
+        conn.execute("INSERT OR IGNORE INTO guild_config (guild_id, middleman_panel_description) VALUES (?, ?)",
+                     (guild_id, DEFAULT_PANEL_DESCRIPTION))
 
 
 def get_config(guild_id: int):
@@ -378,6 +404,14 @@ def em(name):
     return f"{found} " if found else ""
 
 
+def with_emojis(text):
+    """Troca :nome: pelo emoji do bot; emojis já no formato <:nome:id> ficam como estão."""
+    def replace(match):
+        found = emoji(match.group(1)) if match.group(1) else None
+        return str(found) if found else match.group(0)
+    return re.sub(r"<a?:\w+:\d+>|:(\w+):", replace, text or "")
+
+
 def md(text):
     return discord.ui.TextDisplay(text)
 
@@ -416,27 +450,25 @@ class PublicTicketPanel(discord.ui.LayoutView):
             title, description, banner_url, thumbnail_url = draft
         else:
             title = cfg["middleman_panel_title"] if cfg else "Central de Middleman"
-            description = cfg["middleman_panel_description"] if cfg else "Negocie com mais segurança usando nosso serviço de Middleman. Nossa equipe acompanha a intermediação do início ao fim."
+            description = cfg["middleman_panel_description"] if cfg else DEFAULT_PANEL_DESCRIPTION
             banner_url = (cfg["middleman_panel_banner_url"] or "").strip() if cfg else ""
             thumbnail_url = (cfg["middleman_panel_thumbnail_url"] or "").strip() if cfg else ""
+        description = with_emojis((description or "").strip() or EMPTY_TEXT["main"])
         items = []
         if banner_url:
             items.append(discord.ui.MediaGallery(
                 discord.MediaGalleryItem(media=banner_url, description="Banner do painel Middleman")
             ))
-        items.append(md(f"## {discord.utils.escape_markdown(title)}"))
+        items.append(md(f"## {with_emojis(title) or 'Central de Middleman'}"))
+        items.append(discord.ui.Separator())
         if thumbnail_url:
             items.append(discord.ui.Section(
-                md(description or " "),
+                md(description),
                 accessory=discord.ui.Thumbnail(thumbnail_url, description="Imagem de perfil do Middleman")
             ))
         else:
-            items.append(md(description or " "))
+            items.append(md(description))
         items += [
-            discord.ui.Separator(),
-            md("• **Termos:** Consulte os termos do serviço antes de solicitar um Middleman.\n"
-               "• **Regras:** Conheça as regras que valem durante toda a negociação.\n"
-               "• **Taxas:** Veja quanto é cobrado pela intermediação."),
             discord.ui.Separator(),
             discord.ui.ActionRow(
                 PublicInfoButton("Termos", "middleman:terms"),
@@ -504,15 +536,15 @@ def middleman_info_view(title: str, content: str, banner_url: str = "", thumbnai
         items.append(discord.ui.MediaGallery(
             discord.MediaGalleryItem(media=banner_url, description=f"Banner - {title}"[:1024])
         ))
-    items.append(md(f"## {discord.utils.escape_markdown(title)}"))
+    items.append(md(f"## {with_emojis(title)}"))
     items.append(discord.ui.Separator())
     if thumbnail_url:
         items.append(discord.ui.Section(
-            md(content or " "),
+            md(with_emojis(content)),
             accessory=discord.ui.Thumbnail(thumbnail_url, description=f"Imagem - {title}"[:1024])
         ))
     else:
-        items.append(md(content or " "))
+        items.append(md(with_emojis(content)))
     return layout(*items, timeout=180)
 
 
@@ -521,25 +553,18 @@ class PublicInfoButton(discord.ui.Button):
         super().__init__(label=label, style=discord.ButtonStyle.secondary, custom_id=custom_id)
 
     async def callback(self, interaction: discord.Interaction):
+        section = self.custom_id.rsplit(":", 1)[-1]
         cfg = get_config(interaction.guild.id)
-        if self.custom_id.endswith(":terms"):
-            title = cfg["middleman_terms_title"] or "Termos do Middleman"
-            content = cfg["middleman_terms"]
-            banner = cfg["middleman_terms_banner_url"]
-            thumbnail = cfg["middleman_terms_thumbnail_url"]
-        elif self.custom_id.endswith(":rules"):
-            title = cfg["middleman_rules_title"] or "Regras do Middleman"
-            content = cfg["middleman_rules"]
-            banner = cfg["middleman_rules_banner_url"]
-            thumbnail = cfg["middleman_rules_thumbnail_url"]
-        else:
-            title = cfg["middleman_fees_title"] or "Taxas do Middleman"
-            content = cfg["middleman_fees_description"] or "As informações sobre as taxas ainda não foram configuradas."
-            banner = cfg["middleman_fees_banner_url"]
-            thumbnail = cfg["middleman_fees_thumbnail_url"]
-        await interaction.response.send_message(
-            view=middleman_info_view(title, content, banner, thumbnail), ephemeral=True
-        )
+        await interaction.response.send_message(view=section_view(section, cfg), ephemeral=True)
+
+
+def section_view(section, cfg, draft=None):
+    """Mensagem de Termos, Regras ou Taxas; a prévia do painel usa a mesma montagem."""
+    title, content, banner, thumbnail = draft or [cfg[field] or "" for field in PANEL_SECTIONS[section][:4]]
+    title = title.strip() or f"{PANEL_SECTIONS[section][4]} do Middleman"
+    content = content.strip() or EMPTY_TEXT[section]
+    return middleman_info_view(title, content, banner.strip(), thumbnail.strip())
+
 
 class TicketControlView(discord.ui.LayoutView):
     def __init__(self):
@@ -917,21 +942,22 @@ class AdminPanel(discord.ui.LayoutView):
             head += f"\n\n-# {notice}"
         self.add_item(box(md(head)))
 
-        title, text, banner, thumbnail = draft
-        if not text and section == "fees":
-            text = "As informações sobre as taxas ainda não foram configuradas."
-        # O limite do Discord vale para a tela toda: encurta só a prévia, o texto salvo fica inteiro.
-        room = 3500 - len(head) - len(title)
-        if len(text) > room:
-            text = text[:room - 3] + "..."
-        preview = (PublicTicketPanel(self.guild.id, [title, text, banner, thumbnail]) if section == "main"
-                   else middleman_info_view(title, text, banner, thumbnail))
+        if section == "main":
+            preview = PublicTicketPanel(self.guild.id, draft)
+        else:
+            preview = section_view(section, cfg, draft)
         for item in preview.walk_children():
             if isinstance(item, discord.ui.Button):
                 item.disabled = True  # prévia: os botões não agem
         for item in list(preview.children):
             self.add_item(item)
         preview.stop()
+
+        async def emoji_list(interaction):
+            names = [name for name in premium.EMOJIS if name.startswith("ic_")]
+            lines = "\n".join(f"{emoji(name)} `:{name}:`" for name in names) or "Nenhum emoji carregado."
+            await interaction.response.send_message(
+                f"Escreva o código no título ou na descrição para usar o emoji:\n{lines}"[:2000], ephemeral=True)
 
         def field(label, index, icon):
             async def handler(interaction):
@@ -950,7 +976,8 @@ class AdminPanel(discord.ui.LayoutView):
 
         self.add_item(discord.ui.ActionRow(
             field("Título", 0, "pl_titulo"), field("Descrição", 1, "pl_descricao"),
-            field("Banner", 2, "pl_banner"), field("Miniatura", 3, "ga_foto")))
+            field("Banner", 2, "pl_banner"), field("Miniatura", 3, "ga_foto"),
+            PanelButton("Emojis", emoji_list, "ic_tag")))
         self.add_item(discord.ui.ActionRow(PanelButton("Salvar", save, "an_confirmar"),
                                            PanelButton("Voltar", self.go("look", section), "an_voltar")))
 
@@ -1024,7 +1051,7 @@ class MiddlemanSectionModal(PanelModal):
     """Edita um campo da mensagem pública; só vai para o banco ao clicar em Salvar."""
     FIELDS = (
         ("Título", "Título exibido nessa mensagem", 100),
-        ("Descrição", "Texto exibido nessa mensagem", 3500),
+        ("Descrição", "Use :nome: para os emojis do bot (botão Emojis)", MAX_PUBLIC_TEXT),
         ("Banner", "Link HTTPS direto da imagem; vazio remove", 500),
         ("Miniatura", "Link HTTPS direto da imagem; vazio remove", 500),
     )
@@ -1051,6 +1078,9 @@ class MiddlemanSectionModal(PanelModal):
                 return await interaction.response.send_message("As imagens precisam usar links HTTPS válidos.", ephemeral=True)
         draft = list(self.draft)
         draft[self.index] = value
+        if len(with_emojis(draft[0])) + len(with_emojis(draft[1])) > MAX_PUBLIC_TEXT:
+            return await interaction.response.send_message(
+                "Texto grande demais para uma mensagem do Discord. Encurte o título ou a descrição.", ephemeral=True)
         await self.panel.show(interaction, section=self.section, draft=draft)
 
 
