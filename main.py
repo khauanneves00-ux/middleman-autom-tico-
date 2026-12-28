@@ -295,14 +295,6 @@ class CloseTicketButton(discord.ui.Button):
         await close_ticket(interaction)
 
 
-class ConfigButton(discord.ui.Button):
-    def __init__(self, label, custom_id, style=discord.ButtonStyle.secondary):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary, custom_id=custom_id)
-
-    async def callback(self, interaction: discord.Interaction):
-        await self.view.handle_config_action(interaction, self.custom_id)
-
-
 class PublicTicketPanel(discord.ui.LayoutView):
     """Primeira mensagem pública: informações do serviço e consulta de taxas."""
     def __init__(self, guild_id=None):
@@ -452,21 +444,313 @@ class TicketControlView(discord.ui.LayoutView):
         self.add_item(container)
 
 
-class MiddlemanInactivityModal(discord.ui.Modal, title="Inatividade dos tickets Middleman"):
-    minutes = discord.ui.TextInput(
-        label="Minutos sem atividade para fechar",
-        placeholder="Ex.: 5",
-        min_length=1,
-        max_length=4,
-        required=True
-    )
+# ============================================================
+# PAINEL ADMINISTRATIVO CENTRAL
+# ============================================================
+# Uma única mensagem privada: cada ação redesenha o painel com os valores salvos.
 
-    def __init__(self, guild_id, dashboard_message=None):
-        super().__init__()
-        self.guild_id = guild_id
-        self.dashboard_message = dashboard_message
-        cfg = get_config(guild_id)
-        self.minutes.default = str(int(cfg["middleman_inactivity_minutes"] or 5))
+PANEL_SECTIONS = {
+    "main": ("middleman_panel_title", "middleman_panel_description", "middleman_panel_banner_url", "middleman_panel_thumbnail_url", "Painel público"),
+    "terms": ("middleman_terms_title", "middleman_terms", "middleman_terms_banner_url", "middleman_terms_thumbnail_url", "Termos"),
+    "rules": ("middleman_rules_title", "middleman_rules", "middleman_rules_banner_url", "middleman_rules_thumbnail_url", "Regras"),
+    "fees": ("middleman_fees_title", "middleman_fees_description", "middleman_fees_banner_url", "middleman_fees_thumbnail_url", "Taxas")
+}
+
+PANEL_PAGES = {
+    "tickets": ("🎫", "Tickets"),
+    "roles": ("👥", "Cargos"),
+    "logs": ("📜", "Logs"),
+    "fees": ("💰", "Taxas"),
+    "look": ("🎨", "Aparência"),
+    "publish": ("📢", "Publicação")
+}
+
+
+def configured_channel(guild, channel_id):
+    return guild.get_channel(channel_id) if channel_id else None
+
+
+def configured_roles(guild, value):
+    return [role for role in (guild.get_role(rid) for rid in role_ids_to_list(value)) if role]
+
+
+async def deny_if_not_admin(interaction: discord.Interaction) -> bool:
+    """Revalida a permissão em toda ação do painel. Retorna True quando bloqueou."""
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        await interaction.response.send_message("Este painel só funciona dentro de um servidor.", ephemeral=True)
+        return True
+    if not is_admin_member(interaction.user, get_config(interaction.guild.id)):
+        await interaction.response.send_message("Você não tem permissão para administrar este sistema.", ephemeral=True)
+        return True
+    return False
+
+
+class PanelButton(discord.ui.Button):
+    def __init__(self, label, handler, style=discord.ButtonStyle.secondary, emoji=None):
+        super().__init__(label=label, style=style, emoji=emoji)
+        self.handler = handler
+
+    async def callback(self, interaction: discord.Interaction):
+        await self.handler(interaction)
+
+
+class AdminPanel(discord.ui.LayoutView):
+    def __init__(self, guild: discord.Guild, page="home", section="main", notice=None):
+        super().__init__(timeout=900)
+        self.guild = guild
+        self.page = page
+        self.section = section
+        cfg = get_config(guild.id)
+
+        if page == "home":
+            items = self.build_home(cfg)
+        else:
+            emoji, name = PANEL_PAGES[page]
+            items = [discord.ui.TextDisplay(f"## {emoji} {name}"), discord.ui.Separator()]
+            items += getattr(self, f"build_{page}")(cfg)
+            items += [discord.ui.Separator(), discord.ui.ActionRow(PanelButton("Voltar", self.go("home"), emoji="↩️"))]
+        if notice:
+            items.append(discord.ui.TextDisplay(f"-# {notice}"))
+        self.add_item(discord.ui.Container(*items, accent_color=ACCENT_COLOR))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return not await deny_if_not_admin(interaction)
+
+    async def show(self, interaction, page=None, section=None, notice=None):
+        await interaction.response.edit_message(
+            view=AdminPanel(interaction.guild, page or self.page, section or self.section, notice)
+        )
+        self.stop()
+
+    def go(self, page):
+        async def handler(interaction):
+            await self.show(interaction, page)
+        return handler
+
+    # ---------- Páginas ----------
+    def build_home(self, cfg):
+        guild = self.guild
+        category = configured_channel(guild, cfg["ticket_category_id"])
+        panel = configured_channel(guild, cfg["panel_channel_id"])
+        private_logs = configured_channel(guild, cfg["log_channel_id"])
+        public_logs = configured_channel(guild, cfg["public_log_channel_id"])
+        staff = configured_roles(guild, cfg["staff_role_ids"])
+        rules = get_middleman_fee_rules(guild.id)
+        texts = sum(1 for key in ("terms", "rules", "fees") if (cfg[PANEL_SECTIONS[key][1]] or "").strip())
+        mark = lambda ok: "✅" if ok else "⚠️"
+        status = "\n".join([
+            f"{mark(category)} 🎫 **Tickets** · limite {cfg['ticket_limit']} · inatividade {cfg['middleman_inactivity_minutes']} min",
+            f"{mark(staff)} 👥 **Cargos** · {len(staff)} de atendimento",
+            f"{mark(private_logs)} 📜 **Logs** · privada {private_logs.mention if private_logs else 'pendente'} · pública {public_logs.mention if public_logs else 'pendente'}",
+            f"{mark(rules)} 💰 **Taxas** · {len(rules)} faixa(s)",
+            f"{mark(texts == 3)} 🎨 **Aparência** · {texts} de 3 textos preenchidos",
+            f"{mark(panel)} 📢 **Publicação** · {panel.mention if panel else 'sem canal'}",
+        ])
+        buttons = [PanelButton(name, self.go(key), emoji=emoji) for key, (emoji, name) in PANEL_PAGES.items()]
+        return [
+            discord.ui.TextDisplay("## ⚙️ Central de configurações\nEscolha uma categoria. ⚠️ indica algo pendente."),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(status),
+            discord.ui.Separator(),
+            discord.ui.ActionRow(*buttons[:3]),
+            discord.ui.ActionRow(*buttons[3:]),
+        ]
+
+    def channel_picker(self, field, placeholder, channel_type, success):
+        current = configured_channel(self.guild, get_config(self.guild.id)[field])
+        defaults = [discord.SelectDefaultValue(id=current.id, type=discord.SelectDefaultValueType.channel)] if current else []
+        select = discord.ui.ChannelSelect(
+            placeholder=placeholder, channel_types=[channel_type],
+            min_values=1, max_values=1, default_values=defaults
+        )
+
+        async def selected(interaction):
+            channel = interaction.guild.get_channel(select.values[0].id)
+            if channel is None:
+                try:
+                    channel = await interaction.guild.fetch_channel(select.values[0].id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    channel = None
+            if channel is None or channel.type != channel_type:
+                return await self.show(interaction, notice="⚠️ Seleção inválida. Tente outra opção.")
+            update_config(interaction.guild.id, field, channel.id)
+            await self.show(interaction, notice=f"✅ {success} salvo.")
+
+        select.callback = selected
+        return discord.ui.ActionRow(select)
+
+    def role_picker(self, field, placeholder, success):
+        roles = configured_roles(self.guild, get_config(self.guild.id)[field])[:10]
+        select = discord.ui.RoleSelect(
+            placeholder=placeholder, min_values=0, max_values=10,
+            default_values=[discord.SelectDefaultValue(id=r.id, type=discord.SelectDefaultValueType.role) for r in roles]
+        )
+
+        async def selected(interaction):
+            update_config(interaction.guild.id, field, ",".join(str(role.id) for role in select.values))
+            await self.show(interaction, notice=f"✅ {success} salvos.")
+
+        select.callback = selected
+        return discord.ui.ActionRow(select)
+
+    def build_tickets(self, cfg):
+        category = configured_channel(self.guild, cfg["ticket_category_id"])
+
+        async def limit(interaction):
+            await interaction.response.send_modal(TicketLimitModal(self))
+
+        async def inactivity(interaction):
+            await interaction.response.send_modal(MiddlemanInactivityModal(self))
+
+        return [
+            discord.ui.TextDisplay(f"**Categoria:** {category.name if category else '`Não configurada`'}\n-# Onde os canais de ticket são criados."),
+            self.channel_picker("ticket_category_id", "Escolher categoria", discord.ChannelType.category, "Categoria"),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(
+                f"**Limite por usuário:** `{cfg['ticket_limit']}`\n-# Tickets abertos ao mesmo tempo.\n"
+                f"**Inatividade:** `{cfg['middleman_inactivity_minutes']} min`\n-# Fecha tickets parados antes da confirmação dos dois participantes."
+            ),
+            discord.ui.ActionRow(PanelButton("Limite", limit, emoji="🔢"), PanelButton("Inatividade", inactivity, emoji="⏱️")),
+        ]
+
+    def build_roles(self, cfg):
+        staff = ", ".join(r.mention for r in configured_roles(self.guild, cfg["staff_role_ids"]))
+        admins = ", ".join(r.mention for r in configured_roles(self.guild, cfg["admin_role_ids"]))
+        return [
+            discord.ui.TextDisplay(f"**Atendentes:** {staff or '`Nenhum`'}\n-# Veem e finalizam os tickets."),
+            self.role_picker("staff_role_ids", "Escolher atendentes", "Cargos atendentes"),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(f"**Administradores:** {admins or '`Nenhum`'}\n-# Acessam este painel. Administradores do servidor sempre acessam."),
+            self.role_picker("admin_role_ids", "Escolher administradores", "Cargos administradores"),
+        ]
+
+    def build_logs(self, cfg):
+        private = configured_channel(self.guild, cfg["log_channel_id"])
+        public = configured_channel(self.guild, cfg["public_log_channel_id"])
+        return [
+            discord.ui.TextDisplay(f"**Privada:** {private.mention if private else '`Não configurada`'}\n-# Registros e transcripts. Obrigatória para finalizar tickets."),
+            self.channel_picker("log_channel_id", "Escolher log privada", discord.ChannelType.text, "Log privada"),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(f"**Pública:** {public.mention if public else '`Não configurada`'}\n-# Negociações concluídas, sem o código do ticket."),
+            self.channel_picker("public_log_channel_id", "Escolher log pública", discord.ChannelType.text, "Log pública"),
+        ]
+
+    def build_fees(self, cfg):
+        rules = get_middleman_fee_rules(self.guild.id)
+        lines = []
+        for rule in rules[:20]:
+            fee = f"R$ {money_text(rule['value'])}" if rule["type"] == "fixed" else f"{rule['value']}%"
+            lines.append(f"• R$ {money_text(rule['min'])} a R$ {money_text(rule['max'])} → **{fee}**")
+        if len(rules) > 20:
+            lines.append(f"-# e mais {len(rules) - 20} faixa(s)")
+
+        def add(kind):
+            async def handler(interaction):
+                await interaction.response.send_modal(MiddlemanFeeRangeModal(kind, self))
+            return handler
+
+        async def clear(interaction):
+            await self.show(interaction, "fees", "confirm_clear")
+
+        async def confirm(interaction):
+            update_config(interaction.guild.id, "middleman_fee_rules", "[]")
+            update_config(interaction.guild.id, "middleman_fee_value", 0)
+            await self.show(interaction, "fees", "main", "✅ Faixas removidas.")
+
+        async def cancel(interaction):
+            await self.show(interaction, "fees", "main")
+
+        if self.section == "confirm_clear":
+            actions = [PanelButton("Apagar todas", confirm, discord.ButtonStyle.danger), PanelButton("Cancelar", cancel)]
+        else:
+            actions = [
+                PanelButton("Taxa fixa", add("fixed"), emoji="➕"),
+                PanelButton("Taxa %", add("percent"), emoji="➕"),
+                PanelButton("Limpar", clear, emoji="🗑️"),
+            ]
+        return [
+            discord.ui.TextDisplay("-# Cobrança aplicada conforme o valor da negociação."),
+            discord.ui.TextDisplay("\n".join(lines) or "`Nenhuma faixa configurada`"),
+            discord.ui.ActionRow(*actions),
+        ]
+
+    def build_look(self, cfg):
+        section = self.section if self.section in PANEL_SECTIONS else "main"
+        title_field, text_field, banner_field, thumbnail_field, _ = PANEL_SECTIONS[section]
+        select = discord.ui.Select(options=[
+            discord.SelectOption(label=data[4], value=key, default=key == section)
+            for key, data in PANEL_SECTIONS.items()
+        ])
+
+        async def choose(interaction):
+            await self.show(interaction, "look", select.values[0])
+
+        async def edit(interaction):
+            await interaction.response.send_modal(MiddlemanSectionModal(section, get_config(interaction.guild.id), self))
+
+        async def preview(interaction):
+            current = get_config(interaction.guild.id)
+            if section == "main":
+                view = PublicTicketPanel(interaction.guild.id)
+                # Prévia sem botões ativos, para não duplicar as ações do painel público.
+                for item in view.walk_children():
+                    if isinstance(item, discord.ui.Button):
+                        item.disabled = True
+                view.stop()
+            else:
+                content = current[text_field] or ("As informações sobre as taxas ainda não foram configuradas." if section == "fees" else "")
+                view = middleman_info_view(current[title_field], content, current[banner_field], current[thumbnail_field])
+            await interaction.response.send_message(view=view, ephemeral=True)
+
+        select.callback = choose
+        text = (cfg[text_field] or "").strip()
+        excerpt = discord.utils.escape_markdown(text[:200] + ("…" if len(text) > 200 else "")) if text else "`Vazio`"
+        return [
+            discord.ui.TextDisplay("-# Textos e imagens que os membros veem."),
+            discord.ui.ActionRow(select),
+            discord.ui.TextDisplay(
+                f"**Título:** {discord.utils.escape_markdown(cfg[title_field] or '')}\n"
+                f"**Texto:** {excerpt}\n"
+                f"**Banner:** {'definido' if cfg[banner_field] else '`Sem imagem`'} · "
+                f"**Miniatura:** {'definida' if cfg[thumbnail_field] else '`Sem imagem`'}"
+            ),
+            discord.ui.ActionRow(PanelButton("Editar", edit, emoji="✏️"), PanelButton("Prévia", preview, emoji="👁️")),
+        ]
+
+    def build_publish(self, cfg):
+        channel = configured_channel(self.guild, cfg["panel_channel_id"])
+
+        async def publish(interaction):
+            await publish_middleman_panel(interaction, self)
+
+        return [
+            discord.ui.TextDisplay(f"**Canal do painel:** {channel.mention if channel else '`Não configurado`'}\n-# Onde os membros pedem um Middleman."),
+            self.channel_picker("panel_channel_id", "Escolher canal", discord.ChannelType.text, "Canal"),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay("-# Envia as duas mensagens públicas no canal. Editar a aparência atualiza a já publicada."),
+            discord.ui.ActionRow(PanelButton("Publicar", publish, discord.ButtonStyle.primary, "🚀")),
+        ]
+
+
+class PanelModal(discord.ui.Modal):
+    """Modal aberto pelo painel: ao salvar, redesenha a mesma mensagem."""
+    def __init__(self, panel: AdminPanel, **kwargs):
+        super().__init__(**kwargs)
+        self.panel = panel
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return not await deny_if_not_admin(interaction)
+
+
+class MiddlemanInactivityModal(PanelModal):
+    def __init__(self, panel):
+        super().__init__(panel, title="Inatividade dos tickets")
+        cfg = get_config(panel.guild.id)
+        self.minutes = discord.ui.TextInput(
+            label="Minutos sem atividade para fechar", placeholder="Ex.: 5",
+            default=str(int(cfg["middleman_inactivity_minutes"] or 5)), min_length=1, max_length=4
+        )
+        self.add_item(self.minutes)
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
@@ -474,163 +758,37 @@ class MiddlemanInactivityModal(discord.ui.Modal, title="Inatividade dos tickets 
             if not 1 <= value <= 1440:
                 raise ValueError
         except ValueError:
-            return await interaction.response.send_message(
-                "Informe um número inteiro entre 1 e 1440 minutos.", ephemeral=True
-            )
-        update_config(self.guild_id, "middleman_inactivity_minutes", value)
-        await interaction.response.send_message(
-            f"Tempo de inatividade atualizado para **{value} minuto(s)**.", ephemeral=True
+            return await interaction.response.send_message("Informe um número inteiro entre 1 e 1440 minutos.", ephemeral=True)
+        update_config(interaction.guild.id, "middleman_inactivity_minutes", value)
+        await self.panel.show(interaction, notice="✅ Inatividade salva.")
+
+
+class TicketLimitModal(PanelModal):
+    def __init__(self, panel):
+        super().__init__(panel, title="Limite por usuário")
+        self.limit = discord.ui.TextInput(
+            label="Máximo de tickets abertos (1 a 10)",
+            default=str(get_config(panel.guild.id)["ticket_limit"]), min_length=1, max_length=2
         )
-        if self.dashboard_message:
-            try:
-                await self.dashboard_message.edit(view=ConfigDashboard(interaction.guild))
-            except discord.HTTPException:
-                pass
+        self.add_item(self.limit)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            value = int(str(self.limit.value).strip())
+            if not 1 <= value <= 10:
+                raise ValueError
+        except ValueError:
+            return await interaction.response.send_message("Informe um número inteiro entre 1 e 10.", ephemeral=True)
+        update_config(interaction.guild.id, "ticket_limit", value)
+        await self.panel.show(interaction, notice="✅ Limite salvo.")
 
 
-class ConfigDashboard(discord.ui.LayoutView):
-    def __init__(self, guild: discord.Guild):
-        super().__init__(timeout=600)
-        config = get_config(guild.id)
-        container = discord.ui.Container(
-            discord.ui.TextDisplay("# Painel administrativo — Tickets Middleman"),
-            discord.ui.TextDisplay("Configure os canais, cargos, limites e o tempo de inatividade dos tickets Middleman. As alterações são salvas automaticamente."),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay(config_summary(guild, config)),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("### Canais e publicação"),
-            discord.ui.ActionRow(
-                ConfigButton("Canal do painel", "cfg:panel_channel"),
-                ConfigButton("Categoria", "cfg:category"),
-                ConfigButton("Logs privadas", "cfg:logs"),
-                ConfigButton("Logs públicas", "cfg:public_logs")
-            ),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("### Equipe e segurança"),
-            discord.ui.ActionRow(
-                ConfigButton("Cargos atendentes", "cfg:staff"),
-                ConfigButton("Cargos administradores", "cfg:admins"),
-                ConfigButton("Limite por usuário", "cfg:limit")
-            ),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("### Inatividade dos tickets Middleman"),
-            discord.ui.TextDisplay(f"Tempo atual sem atividade: **{int(config['middleman_inactivity_minutes'] or 5)} minuto(s)**. O fechamento automático só funciona até a confirmação dos dois participantes."),
-            discord.ui.ActionRow(
-                ConfigButton("Configurar inatividade", "cfg:inactivity")
-            ),
-            accent_color=ACCENT_COLOR
-        )
-        self.add_item(container)
-
-    async def handle_config_action(self, interaction: discord.Interaction, custom_id: str):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            return await interaction.response.send_message("Este painel só funciona dentro de um servidor.", ephemeral=True)
-        cfg = get_config(interaction.guild.id)
-        if not is_admin_member(interaction.user, cfg):
-            return await interaction.response.send_message("Você não tem permissão para administrar este sistema.", ephemeral=True)
-        if custom_id == "cfg:panel_channel":
-            return await interaction.response.send_message(view=PanelChannelSelectView(interaction.message), ephemeral=True)
-        if custom_id == "cfg:category":
-            return await interaction.response.send_message(view=CategorySelectView(interaction.message), ephemeral=True)
-        if custom_id == "cfg:logs":
-            return await interaction.response.send_message(view=LogChannelSelectView(interaction.message), ephemeral=True)
-        if custom_id == "cfg:public_logs":
-            return await interaction.response.send_message(view=PublicLogChannelSelectView(), ephemeral=True)
-        if custom_id == "cfg:staff":
-            return await interaction.response.send_message(view=StaffRoleSelectView(interaction.message), ephemeral=True)
-        if custom_id == "cfg:admins":
-            return await interaction.response.send_message(view=AdminRoleSelectView(interaction.message), ephemeral=True)
-        if custom_id == "cfg:limit":
-            return await interaction.response.send_modal(TicketLimitModal(interaction.message))
-        if custom_id == "cfg:inactivity":
-            return await interaction.response.send_modal(MiddlemanInactivityModal(interaction.guild.id, interaction.message))
-
-
-class MiddlemanConfigButton(discord.ui.Button):
-    def __init__(self, label, custom_id):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary, custom_id=custom_id)
-
-    async def callback(self, interaction: discord.Interaction):
-        await self.view.handle_action(interaction, self.custom_id)
-
-
-class MiddlemanConfigDashboard(discord.ui.LayoutView):
-    def __init__(self, guild: discord.Guild):
-        super().__init__(timeout=600)
-        cfg = get_config(guild.id)
-        rules = get_middleman_fee_rules(guild.id)
-        if rules:
-            fee_lines = []
-            for rule in rules[:8]:
-                fee = f"R$ {money_text(rule['value'])}" if rule["type"] == "fixed" else f"{rule['value']}%"
-                fee_lines.append(f"• R$ {money_text(rule['min'])} a R$ {money_text(rule['max'])}: {fee}")
-            fee_summary = "\n".join(fee_lines)
-        else:
-            fee_summary = "Nenhuma faixa configurada."
-        container = discord.ui.Container(
-            discord.ui.TextDisplay("# Painel administrativo | Middleman"),
-            discord.ui.TextDisplay("Configure o conteúdo e a aparência de cada painel. Cada seção possui título, descrição, banner e imagem de perfil."),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("### Faixas de taxas configuradas\n" + fee_summary),
-            discord.ui.ActionRow(
-                MiddlemanConfigButton("Adicionar taxa fixa", "mmfee:add:fixed"),
-                MiddlemanConfigButton("Adicionar taxa percentual", "mmfee:add:percent"),
-                MiddlemanConfigButton("Limpar faixas", "mmfee:clear")
-            ),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("### Configurações dos painéis"),
-            discord.ui.ActionRow(
-                MiddlemanConfigButton("Painel principal", "mmpanel:edit:main"),
-                MiddlemanConfigButton("Editar termos", "mmpanel:edit:terms")
-            ),
-            discord.ui.ActionRow(
-                MiddlemanConfigButton("Editar regras", "mmpanel:edit:rules"),
-                MiddlemanConfigButton("Editar taxas", "mmpanel:edit:fees")
-            ),
-            discord.ui.Separator(),
-            discord.ui.ActionRow(
-                MiddlemanConfigButton("Publicar painéis", "mmpanel:publish")
-            ),
-            accent_color=ACCENT_COLOR
-        )
-        self.add_item(container)
-
-    async def handle_action(self, interaction, custom_id):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            return await interaction.response.send_message("Este painel só funciona dentro de um servidor.", ephemeral=True)
-        cfg = get_config(interaction.guild.id)
-        if not is_admin_member(interaction.user, cfg):
-            return await interaction.response.send_message("Somente administradores autorizados podem alterar estas configurações.", ephemeral=True)
-        if custom_id.startswith("mmfee:"):
-            if custom_id == "mmfee:clear":
-                update_config(interaction.guild.id, "middleman_fee_rules", "[]")
-                update_config(interaction.guild.id, "middleman_fee_value", 0)
-                await interaction.response.edit_message(view=MiddlemanConfigDashboard(interaction.guild))
-                return
-            kind = custom_id.rsplit(":", 1)[1]
-            return await interaction.response.send_modal(MiddlemanFeeRangeModal(kind, dashboard_message=interaction.message))
-        if custom_id == "mmpanel:publish":
-            return await publish_middleman_panel(interaction)
-        section = custom_id.rsplit(":", 1)[-1]
-        if custom_id.startswith("mmpanel:edit:") and section in {"main", "terms", "rules", "fees"}:
-            return await interaction.response.send_modal(MiddlemanSectionModal(section, cfg, interaction.message))
-        return await interaction.response.send_message("Ação de configuração não reconhecida. Tente novamente.", ephemeral=True)
-
-
-class MiddlemanSectionModal(discord.ui.Modal):
-    """Editor completo e independente de cada painel: título, texto, banner e miniatura."""
-    SECTION_FIELDS = {
-        "main": ("middleman_panel_title", "middleman_panel_description", "middleman_panel_banner_url", "middleman_panel_thumbnail_url", "Painel principal"),
-        "terms": ("middleman_terms_title", "middleman_terms", "middleman_terms_banner_url", "middleman_terms_thumbnail_url", "Termos"),
-        "rules": ("middleman_rules_title", "middleman_rules", "middleman_rules_banner_url", "middleman_rules_thumbnail_url", "Regras"),
-        "fees": ("middleman_fees_title", "middleman_fees_description", "middleman_fees_banner_url", "middleman_fees_thumbnail_url", "Taxas")
-    }
-
-    def __init__(self, section: str, cfg, dashboard_message=None):
-        title_field, description_field, banner_field, thumbnail_field, label = self.SECTION_FIELDS[section]
-        super().__init__(title=f"Configurar {label}"[:45], timeout=300)
+class MiddlemanSectionModal(PanelModal):
+    """Editor de cada conteúdo público: título, texto, banner e miniatura."""
+    def __init__(self, section: str, cfg, panel):
+        title_field, description_field, banner_field, thumbnail_field, label = PANEL_SECTIONS[section]
+        super().__init__(panel, title=f"Editar: {label}"[:45])
         self.section = section
-        self.dashboard_message = dashboard_message
         self.title_input = discord.ui.TextInput(
             label="Título", default=(cfg[title_field] or "")[:100] or None,
             placeholder="Título exibido nessa mensagem", required=True, max_length=100
@@ -652,9 +810,7 @@ class MiddlemanSectionModal(discord.ui.Modal):
             self.add_item(item)
 
     async def on_submit(self, interaction: discord.Interaction):
-        if not interaction.guild:
-            return await interaction.response.send_message("Este formulário só pode ser utilizado dentro de um servidor.", ephemeral=True)
-        title_field, description_field, banner_field, thumbnail_field, label = self.SECTION_FIELDS[self.section]
+        title_field, description_field, banner_field, thumbnail_field, label = PANEL_SECTIONS[self.section]
         title = str(self.title_input.value).strip()
         description = str(self.description_input.value).strip()
         banner = str(self.banner_input.value).strip()
@@ -674,21 +830,14 @@ class MiddlemanSectionModal(discord.ui.Modal):
         except Exception:
             log.exception("Falha ao salvar a configuração da seção Middleman.")
             return await interaction.response.send_message("Ocorreu um erro ao salvar. Tente novamente.", ephemeral=True)
-
-        await interaction.response.send_message(f"Configuração de {label.lower()} salva com sucesso.", ephemeral=True)
-        if self.dashboard_message is not None:
-            try:
-                await self.dashboard_message.edit(view=MiddlemanConfigDashboard(interaction.guild))
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                log.exception("Não foi possível atualizar visualmente o painel administrativo.")
+        await self.panel.show(interaction, section=self.section, notice=f"✅ {label} salvo.")
         await refresh_middleman_public_panel(interaction.guild)
 
 
-class MiddlemanFeeRangeModal(discord.ui.Modal):
-    def __init__(self, fee_type, dashboard_message=None):
-        super().__init__(title="Nova faixa de taxa fixa" if fee_type == "fixed" else "Nova faixa percentual")
+class MiddlemanFeeRangeModal(PanelModal):
+    def __init__(self, fee_type, panel):
+        super().__init__(panel, title="Nova faixa de taxa fixa" if fee_type == "fixed" else "Nova faixa percentual")
         self.fee_type = fee_type
-        self.dashboard_message = dashboard_message
         self.minimum = discord.ui.TextInput(label="Valor mínimo (R$)", placeholder="Ex.: 0,00", max_length=16)
         self.maximum = discord.ui.TextInput(label="Valor máximo (R$)", placeholder="Ex.: 100,00", max_length=16)
         self.fee = discord.ui.TextInput(label="Taxa em reais" if fee_type == "fixed" else "Porcentagem (%)", placeholder="Ex.: 2,50" if fee_type == "fixed" else "Ex.: 5", max_length=16)
@@ -712,234 +861,9 @@ class MiddlemanFeeRangeModal(discord.ui.Modal):
             rules.append({"min": str(minimum), "max": str(maximum), "type": self.fee_type, "value": str(value)})
             rules.sort(key=lambda rule: Decimal(str(rule["min"])))
             update_config(interaction.guild.id, "middleman_fee_rules", json.dumps(rules, ensure_ascii=False))
-            await interaction.response.send_message(
-                "Taxa adicionada com sucesso.",
-                ephemeral=True
-            )
         except (ValueError, InvalidOperation):
-            await interaction.response.send_message("Valores inválidos. Informe números válidos e um valor máximo maior que o mínimo.", ephemeral=True)
-
-
-class PanelChannelSelectView(discord.ui.LayoutView):
-    def __init__(self, dashboard_message=None):
-        super().__init__(timeout=180)
-        self.dashboard_message = dashboard_message
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Escolha o canal do painel",
-            channel_types=[discord.ChannelType.text],
-            min_values=1, max_values=1
-        )
-        self.channel_select.callback = self.selected
-        self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay("## **Canal do painel público**\nSelecione um canal de texto abaixo:"),
-            discord.ui.ActionRow(self.channel_select), accent_color=ACCENT_COLOR
-        ))
-
-    async def selected(self, interaction: discord.Interaction):
-        if not interaction.guild or not self.channel_select.values:
-            return await interaction.response.send_message(
-                "Não foi possível identificar o canal selecionado. Tente novamente.",
-                ephemeral=True
-            )
-
-        selected = self.channel_select.values[0]
-        channel_id = getattr(selected, "id", None)
-        channel = interaction.guild.get_channel(channel_id) if channel_id else None
-
-        if channel is None and channel_id:
-            try:
-                channel = await interaction.guild.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                channel = None
-
-        if not isinstance(channel, discord.TextChannel):
-            return await interaction.response.send_message(
-                "Selecione um canal de texto válido deste servidor.",
-                ephemeral=True
-            )
-
-        update_config(interaction.guild.id, "panel_channel_id", channel.id)
-        await interaction.response.send_message(
-            f"Canal do painel definido para {channel.mention}.",
-            ephemeral=True
-        )
-        # O painel administrativo é ephemeral; reabra /configurar_tickets para ver a configuração atualizada.
-
-
-class CategorySelectView(discord.ui.LayoutView):
-    def __init__(self, dashboard_message=None):
-        super().__init__(timeout=180)
-        self.dashboard_message = dashboard_message
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Escolha a categoria",
-            channel_types=[discord.ChannelType.category],
-            min_values=1, max_values=1
-        )
-        self.channel_select.callback = self.selected
-        self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay("## **Categoria dos atendimentos**\nSelecione a categoria abaixo:"),
-            discord.ui.ActionRow(self.channel_select), accent_color=ACCENT_COLOR
-        ))
-
-    async def selected(self, interaction: discord.Interaction):
-        if not interaction.guild or not self.channel_select.values:
-            return await interaction.response.send_message(
-                "Não foi possível identificar a categoria selecionada. Tente novamente.",
-                ephemeral=True
-            )
-
-        selected = self.channel_select.values[0]
-        category_id = getattr(selected, "id", None)
-        category = interaction.guild.get_channel(category_id) if category_id else None
-
-        if category is None and category_id:
-            try:
-                category = await interaction.guild.fetch_channel(category_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                category = None
-
-        if not isinstance(category, discord.CategoryChannel):
-            return await interaction.response.send_message(
-                "Selecione uma categoria válida deste servidor.",
-                ephemeral=True
-            )
-
-        update_config(interaction.guild.id, "ticket_category_id", category.id)
-        await interaction.response.send_message(
-            f"Categoria definida para **{category.name}**.",
-            ephemeral=True
-        )
-        # O painel administrativo é ephemeral; reabra /configurar_tickets para ver a configuração atualizada.
-
-
-class LogChannelSelectView(discord.ui.LayoutView):
-    def __init__(self, dashboard_message=None):
-        super().__init__(timeout=180)
-        self.dashboard_message = dashboard_message
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Escolha o canal de logs",
-            channel_types=[discord.ChannelType.text],
-            min_values=1, max_values=1
-        )
-        self.channel_select.callback = self.selected
-        self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay("## **Canal de registros**\nSelecione um canal de texto abaixo:"),
-            discord.ui.ActionRow(self.channel_select), accent_color=ACCENT_COLOR
-        ))
-
-    async def selected(self, interaction: discord.Interaction):
-        if not interaction.guild or not self.channel_select.values:
-            return await interaction.response.send_message(
-                "Não foi possível identificar o canal selecionado. Tente novamente.",
-                ephemeral=True
-            )
-
-        selected = self.channel_select.values[0]
-        channel_id = getattr(selected, "id", None)
-        channel = interaction.guild.get_channel(channel_id) if channel_id else None
-
-        if channel is None and channel_id:
-            try:
-                channel = await interaction.guild.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                channel = None
-
-        if not isinstance(channel, discord.TextChannel):
-            return await interaction.response.send_message(
-                "Selecione um canal de texto válido deste servidor.",
-                ephemeral=True
-            )
-
-        update_config(interaction.guild.id, "log_channel_id", channel.id)
-        await interaction.response.send_message(
-            f"Canal de logs definido para {channel.mention}.",
-            ephemeral=True
-        )
-        # O painel administrativo é ephemeral; reabra /configurar_tickets para ver a configuração atualizada.
-
-
-class PublicLogChannelSelectView(discord.ui.LayoutView):
-    def __init__(self):
-        super().__init__(timeout=180)
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Escolha o canal das logs públicas",
-            channel_types=[discord.ChannelType.text], min_values=1, max_values=1
-        )
-        self.channel_select.callback = self.selected
-        self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay("## **Canal de logs públicas**\nAs conclusões das negociações serão publicadas aqui, sem o código privado do ticket."),
-            discord.ui.ActionRow(self.channel_select), accent_color=ACCENT_COLOR
-        ))
-
-    async def selected(self, interaction: discord.Interaction):
-        if not interaction.guild or not self.channel_select.values:
-            return await interaction.response.send_message("Selecione um canal de texto válido.", ephemeral=True)
-        selected = self.channel_select.values[0]
-        channel = interaction.guild.get_channel(getattr(selected, "id", 0))
-        if channel is None:
-            try:
-                channel = await interaction.guild.fetch_channel(selected.id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                channel = None
-        if not isinstance(channel, discord.TextChannel):
-            return await interaction.response.send_message("Selecione um canal de texto válido deste servidor.", ephemeral=True)
-        update_config(interaction.guild.id, "public_log_channel_id", channel.id)
-        await interaction.response.send_message(f"Canal de logs públicas definido para {channel.mention}.", ephemeral=True)
-
-
-class StaffRoleSelectView(discord.ui.LayoutView):
-    def __init__(self, dashboard_message=None):
-        super().__init__(timeout=180)
-        self.dashboard_message = dashboard_message
-        self.role_select = discord.ui.RoleSelect(placeholder="Selecione os cargos atendentes", min_values=0, max_values=10)
-        self.role_select.callback = self.selected
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay("## **Cargos autorizados a atender**\nSelecione um ou mais cargos:"), discord.ui.ActionRow(self.role_select), accent_color=ACCENT_COLOR))
-
-    async def selected(self, interaction: discord.Interaction):
-        value = ",".join(str(role.id) for role in self.role_select.values)
-        update_config(interaction.guild.id, "staff_role_ids", value)
-        await interaction.response.send_message("Cargos de atendimento atualizados.", ephemeral=True)
-        # O painel administrativo é ephemeral; reabra /configurar_tickets para ver a configuração atualizada.
-
-
-class AdminRoleSelectView(discord.ui.LayoutView):
-    def __init__(self, dashboard_message=None):
-        super().__init__(timeout=180)
-        self.dashboard_message = dashboard_message
-        self.role_select = discord.ui.RoleSelect(placeholder="Selecione os cargos administradores", min_values=0, max_values=10)
-        self.role_select.callback = self.selected
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay("## **Cargos autorizados a administrar**\nSelecione um ou mais cargos:"), discord.ui.ActionRow(self.role_select), accent_color=ACCENT_COLOR))
-
-    async def selected(self, interaction: discord.Interaction):
-        value = ",".join(str(role.id) for role in self.role_select.values)
-        update_config(interaction.guild.id, "admin_role_ids", value)
-        await interaction.response.send_message("Cargos administradores atualizados. Administradores do servidor continuam autorizados.", ephemeral=True)
-        # O painel administrativo é ephemeral; reabra /configurar_tickets para ver a configuração atualizada.
-
-
-class TicketLimitModal(discord.ui.Modal, title="Limite de atendimentos por usuário"):
-    def __init__(self, dashboard_message=None):
-        super().__init__()
-        self.dashboard_message = dashboard_message
-
-    limit = discord.ui.TextInput(
-        label="Quantidade máxima de atendimentos abertos",
-        placeholder="Exemplo: 1",
-        default="1",
-        min_length=1,
-        max_length=2
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        try:
-            value = int(str(self.limit.value).strip())
-            if value < 1 or value > 10:
-                raise ValueError
-        except ValueError:
-            return await interaction.response.send_message("Informe um número inteiro entre 1 e 10.", ephemeral=True)
-        update_config(interaction.guild.id, "ticket_limit", value)
-        await interaction.response.send_message(f"Limite atualizado: **{value}** atendimento(s) aberto(s) por usuário.", ephemeral=True)
-        # O painel administrativo é ephemeral; reabra /configurar_tickets para ver a configuração atualizada.
+            return await interaction.response.send_message("Valores inválidos. Informe números válidos e um valor máximo maior que o mínimo.", ephemeral=True)
+        await self.panel.show(interaction, section="main", notice="✅ Faixa adicionada.")
 
 
 
@@ -1709,11 +1633,11 @@ async def on_message(message):
 # ============================================================
 # FLUXOS DE ATENDIMENTO
 # ============================================================
-async def publish_middleman_panel(interaction: discord.Interaction):
+async def publish_middleman_panel(interaction: discord.Interaction, panel):
     cfg = get_config(interaction.guild.id)
     channel_id = cfg["panel_channel_id"]
     if not channel_id:
-        return await interaction.response.send_message("Configure primeiro o canal do painel em /configurar_tickets.", ephemeral=True)
+        return await panel.show(interaction, notice="⚠️ Escolha primeiro o canal do painel.")
     channel = interaction.guild.get_channel(channel_id)
     if channel is None:
         try:
@@ -1721,11 +1645,18 @@ async def publish_middleman_panel(interaction: discord.Interaction):
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             channel = None
     if not isinstance(channel, discord.TextChannel):
-        return await interaction.response.send_message("O canal do painel não está disponível. Revise /configurar_tickets.", ephemeral=True)
-    public_panel_message = await channel.send(view=PublicTicketPanel(interaction.guild.id))
-    update_config(interaction.guild.id, "middleman_panel_message_id", public_panel_message.id)
-    await channel.send(view=MiddlemanRequestPanel())
-    await interaction.response.send_message(f"Os dois painéis de Middleman foram publicados em {channel.mention}.", ephemeral=True)
+        return await panel.show(interaction, notice="⚠️ O canal do painel não está disponível. Escolha outro.")
+    await interaction.response.defer()
+    try:
+        public_panel_message = await channel.send(view=PublicTicketPanel(interaction.guild.id))
+        update_config(interaction.guild.id, "middleman_panel_message_id", public_panel_message.id)
+        await channel.send(view=MiddlemanRequestPanel())
+        notice = f"✅ Painéis publicados em {channel.mention}."
+    except (discord.Forbidden, discord.HTTPException):
+        log.exception("Falha ao publicar os painéis de Middleman.")
+        notice = "⚠️ Não consegui publicar. Verifique minhas permissões no canal."
+    await interaction.edit_original_response(view=AdminPanel(interaction.guild, "publish", notice=notice))
+    panel.stop()
 
 
 async def publish_panel(interaction: discord.Interaction):
@@ -2212,24 +2143,24 @@ async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, ti
 # ============================================================
 # COMANDOS E EVENTOS
 # ============================================================
-@bot.tree.command(name="configurar_tickets", description="Abre o painel de configuração do sistema de atendimentos.")
+@bot.tree.command(name="configurar_tickets", description="Abre a central de configurações do bot.")
 @app_commands.guild_only()
 async def configurar_tickets(interaction: discord.Interaction):
     cfg = get_config(interaction.guild.id)
     if not isinstance(interaction.user, discord.Member) or not is_admin_member(interaction.user, cfg):
         return await interaction.response.send_message("Somente administradores autorizados podem usar este comando.", ephemeral=True)
-    await interaction.response.send_message(view=ConfigDashboard(interaction.guild), ephemeral=True)
+    await interaction.response.send_message(view=AdminPanel(interaction.guild), ephemeral=True)
 
 
 
 
-@bot.tree.command(name="configurar_middleman", description="Abre o painel de taxas e publicação do Middleman.")
+@bot.tree.command(name="configurar_middleman", description="Abre a central de configurações do bot.")
 @app_commands.guild_only()
 async def configurar_middleman(interaction: discord.Interaction):
     cfg = get_config(interaction.guild.id)
     if not isinstance(interaction.user, discord.Member) or not is_admin_member(interaction.user, cfg):
         return await interaction.response.send_message("Somente administradores autorizados podem usar este comando.", ephemeral=True)
-    await interaction.response.send_message(view=MiddlemanConfigDashboard(interaction.guild), ephemeral=True)
+    await interaction.response.send_message(view=AdminPanel(interaction.guild), ephemeral=True)
 
 
 @bot.tree.command(name="pular_etapa", description="Avança uma etapa do fluxo para testar as telas do ticket.")
