@@ -101,6 +101,9 @@ class Database:
         self.path = str(path)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            # Migração: mensagem de entrega/conclusão do ticket (bancos criados antes desta coluna).
+            if "flow_message_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(transactions)")}:
+                conn.execute("ALTER TABLE transactions ADD COLUMN flow_message_id INTEGER")
         conn.close()
 
     def _connect(self):
