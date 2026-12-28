@@ -23,6 +23,8 @@ from discord import app_commands
 from discord.ext import commands
 
 import premium
+from payments import ui as payments
+from payments.money import parse_cents
 
 if not hasattr(discord.ui, "LayoutView"):
     raise RuntimeError("Este bot usa Discord Components V2. É necessário discord.py 2.6.0 ou superior.")
@@ -351,6 +353,11 @@ bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
 async def load_emojis():
     """Envia os emojis de assets/ para o aplicativo (só os que faltam) antes de montar as telas."""
     await premium.load(bot)
+    init_database()
+    await payments.setup(bot, {
+        "get_config": get_config, "get_ticket": get_ticket, "is_admin_member": is_admin_member,
+        "role_ids_to_list": role_ids_to_list, "calculate_middleman_fee": calculate_middleman_fee,
+    }, DATABASE)
 
 
 bot.setup_hook = load_emojis
@@ -696,13 +703,16 @@ class AdminPanel(discord.ui.LayoutView):
             ("canal do painel", configured_channel(guild, cfg["panel_channel_id"])),
             ("taxas", get_middleman_fee_rules(guild.id)),
         ) if not ok]
+        buttons = [PanelButton(name, self.go(key), PAGE_ICONS[key]) for key, name in PANEL_PAGES.items()]
+        if payments.enabled(guild.id):
+            buttons.append(PanelButton("Financeiro", payments.open_finance, "pp_valor"))
         return [
             md("## Middleman Automatic"),
             md("> Gerencie os tickets, a personalização, as análises e as configurações do Middleman:"),
             sep(),
             md(f"**Pendências:** {', '.join(missing)}" if missing else "**Situação:** Tudo configurado"),
             sep(),
-            discord.ui.ActionRow(*(PanelButton(name, self.go(key), PAGE_ICONS[key]) for key, name in PANEL_PAGES.items())),
+            discord.ui.ActionRow(*buttons),
         ]
 
     def build_ticket(self, cfg):
@@ -1387,6 +1397,11 @@ def summary_layout(channel_id, include_actions=False):
     fee_decimal, fee_label, _net_label = calculate_middleman_fee(guild_id, d["amount"])
     base = parse_money_decimal(d["amount"])
     total_due = (base + fee_decimal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if payments.enabled(guild_id):
+        charge = payments.summary_lines(guild_id, int(base * 100), int(fee_decimal * 100))
+    else:
+        charge = (f"* **Taxa Do Middleman:** {fee_label}\n"
+                  f"* **Total Da Cobrança (Valor + Taxa):** R$ {money_text(total_due)}")
     return layout(
         md(f"# {em('pp_ticket')}Resumo Do Serviço"),
         discord.ui.Separator(),
@@ -1396,9 +1411,7 @@ def summary_layout(channel_id, include_actions=False):
            f"* **Item/Produto:** {discord.utils.escape_markdown(str(d['item']))}\n"
            f"* **Valor Informado:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}"),
         discord.ui.Separator(),
-        md("**Cobrança**\n> Valores calculados pela tabela de taxas:\n\n"
-           f"* **Taxa Do Middleman:** {fee_label}\n"
-           f"* **Total Da Cobrança (Valor + Taxa):** R$ {money_text(total_due)}")
+        md("**Cobrança**\n> Valores calculados pela tabela de taxas:\n\n" + charge)
     )
 
 
@@ -1776,6 +1789,7 @@ class WorkflowActionButton(discord.ui.Button):
                         f"• **Item:** {data['item']}\n• **Valor:** {format_brl_display(data['amount'])}",
                         ticket_code=data.get("ticket_code"), title="Confirmação Do Middleman Concluída", icon="pp_confirmar"
                     )
+                    await payments.on_confirmed(interaction.channel, data)
 
 
 
@@ -1815,7 +1829,11 @@ async def on_message(message):
                         await track_stage_message(data, new_prompt)
                 elif data["stage"] == "amount" and message.author.id == data["payer"]:
                     amount = message.content.strip()
-                    if amount:
+                    if amount and not parse_cents(amount):
+                        # Texto que não é um valor travava o resumo e não pode virar cobrança.
+                        warning = await message.channel.send("Envie apenas o valor, por exemplo: 150,00")
+                        await track_stage_message(data, warning)
+                    elif amount:
                         data["amount"] = amount[:100]
                         data["stage"] = "transition_review"
                         await clear_stage_messages(message.channel, data)
@@ -2204,6 +2222,11 @@ async def close_ticket(interaction: discord.Interaction):
     if not (is_owner or is_staff):
         return await interaction.response.send_message("Somente quem abriu o atendimento ou a equipe autorizada pode finalizá-lo.", ephemeral=True)
 
+    if payments.blocks_close(channel.id):
+        return await interaction.response.send_message(
+            "Há um pagamento reservado neste ticket. Ele só pode ser finalizado depois que o comprador confirmar "
+            "o recebimento ou a equipe resolver a disputa.", ephemeral=True)
+
     ticket_code = record["ticket_code"] or f"MM-LEGADO-{channel.id}"
     data = negotiations.get(channel.id) or {}
     log_channel = interaction.guild.get_channel(cfg["log_channel_id"]) if cfg["log_channel_id"] else None
@@ -2316,6 +2339,11 @@ async def close_ticket(interaction: discord.Interaction):
             log.info("Não foi possível enviar recibo por DM ao usuário %s.", uid)
 
     await interaction.followup.send("Atendimento finalizado. Transcript arquivado na log privada e recibos enviados quando as DMs permitem.", ephemeral=True)
+    # Um pagamento pode ter sido confirmado enquanto o transcript era gerado.
+    if payments.blocks_close(channel.id):
+        return await interaction.followup.send(
+            "Um pagamento acabou de ser confirmado; o ticket continua aberto.", ephemeral=True)
+    payments.on_ticket_closed(channel.id)
     # Segundo clique durante o fechamento não conta o ticket duas vezes.
     if get_ticket(channel.id):
         record_ticket_history(interaction.guild.id, record, data, interaction.user.id if is_staff else None)
@@ -2399,7 +2427,7 @@ async def pular_etapa(interaction: discord.Interaction):
         data["stage"] = "amount"
         return await update_workflow_message(interaction, amount_prompt_layout(channel_id))
     elif stage == "amount":
-        data["amount"] = "R$ 100,00 (valor de demonstração)"
+        data["amount"] = "R$ 100,00"
         await interaction.response.defer()
         await clear_stage_messages(interaction.channel, data)
         summary_message = await interaction.channel.send(view=summary_layout(channel_id))
@@ -2482,6 +2510,7 @@ async def on_guild_join(guild: discord.Guild):
 async def on_guild_channel_delete(channel):
     if isinstance(channel, discord.TextChannel):
         remove_ticket(channel.id)
+        await payments.on_channel_deleted(channel.id)
         deleted_data = negotiations.pop(channel.id, None)
         if deleted_data and deleted_data.get("inactivity_task"):
             deleted_data["inactivity_task"].cancel()

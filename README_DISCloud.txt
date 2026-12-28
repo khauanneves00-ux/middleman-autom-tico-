@@ -24,7 +24,5 @@ Por padrão, o SQLite é criado ao lado do main.py. Também é possível definir
 DATABASE_PATH nas variáveis da aplicação para apontar para outro caminho
 gravável/persistente disponibilizado pela hospedagem.
 
-OBSERVAÇÃO FUNCIONAL:
-Este pacote prepara a hospedagem e a leitura do token. Ele não adiciona
-gateway de pagamento, cobrança Pix ou liberação automática de valores;
-essas funções não existem no código original.
+PAGAMENTOS (RZMPay):
+Opcionais. Veja PAGAMENTOS.md para as variáveis, o webhook e as limitações.
