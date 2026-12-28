@@ -22,6 +22,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import premium
+
 if not hasattr(discord.ui, "LayoutView"):
     raise RuntimeError("Este bot usa Discord Components V2. É necessário discord.py 2.6.0 ou superior.")
 
@@ -46,7 +48,8 @@ DATABASE = os.getenv(
 if not DATABASE:
     DATABASE = str(Path(__file__).resolve().parent / "intermediacao.db")
 PREFIX = "!"  # Reservado para futuros comandos prefixados.
-ACCENT_COLOR = None  # Sem cor: aparência padrão do Discord.
+ACCENT_COLOR = 0x9D00FF  # Roxo padrão da identidade visual.
+GAP = discord.SeparatorSpacing.large
 
 logging.basicConfig(
     level=logging.INFO,
@@ -319,6 +322,14 @@ intents.message_content = True  # Ative também Message Content Intent no Develo
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None)
 
 
+async def load_emojis():
+    """Envia os emojis de assets/ para o aplicativo (só os que faltam) antes de montar as telas."""
+    await premium.load(bot)
+
+
+bot.setup_hook = load_emojis
+
+
 def is_admin_member(member: discord.Member, config) -> bool:
     if member.guild_permissions.administrator:
         return True
@@ -343,22 +354,54 @@ def config_summary(guild: discord.Guild, config) -> str:
     staff = [r.mention for r in staff if r]
     admins = [r.mention for r in admins if r]
     return (
-        "## Configuração atual\n"
-        f"Canal do painel: {panel.mention if panel else 'Não configurado'}\n"
-        f"Categoria dos atendimentos: {category.name if isinstance(category, discord.CategoryChannel) else 'Não configurada'}\n"
-        f"Logs privadas (suporte): {logs.mention if logs else 'Não configurado'}\n"
-        f"Logs públicas (concluídas): {public_logs.mention if public_logs else 'Não configurado'}\n"
-        f"Equipe de atendimento: {', '.join(staff) if staff else 'Nenhum cargo definido'}\n"
-        f"Administradores do sistema: {', '.join(admins) if admins else 'Somente administradores do servidor'}\n"
-        f"Limite por usuário: {config['ticket_limit']} atendimento(s) aberto(s)"
+        f"• **Canal Do Painel:** {panel.mention if panel else 'Não configurado'}\n"
+        f"• **Categoria Dos Atendimentos:** {category.name if isinstance(category, discord.CategoryChannel) else 'Não configurada'}\n"
+        f"• **Logs Privadas:** {logs.mention if logs else 'Não configurado'}\n"
+        f"• **Logs Públicas:** {public_logs.mention if public_logs else 'Não configurado'}\n"
+        f"• **Equipe De Atendimento:** {', '.join(staff) if staff else 'Nenhum cargo definido'}\n"
+        f"• **Administradores:** {', '.join(admins) if admins else 'Somente administradores do servidor'}\n"
+        f"• **Limite Por Pessoa:** {config['ticket_limit']} atendimento(s) aberto(s)"
     )
+
 
 # ============================================================
 # VIEWS COMPONENTS V2
 # ============================================================
+def emoji(name):
+    """Emoji pelo nome usado nas telas, ou None se não carregou."""
+    return premium.EMOJIS.get(name)
+
+
+def em(name):
+    """Emoji seguido de espaço, para títulos e linhas."""
+    found = emoji(name)
+    return f"{found} " if found else ""
+
+
+def md(text):
+    return discord.ui.TextDisplay(text)
+
+
+def sep():
+    return discord.ui.Separator(spacing=GAP)
+
+
+def box(*items, colour=ACCENT_COLOR):
+    return discord.ui.Container(*items, accent_colour=discord.Colour(colour))
+
+
+def layout(*items, timeout=None, mention=None, colour=ACCENT_COLOR):
+    view = discord.ui.LayoutView(timeout=timeout)
+    if mention:  # mensagem V2 não aceita texto solto: a menção vai dentro da view
+        view.add_item(md(mention))
+    view.add_item(box(*items, colour=colour))
+    return view
+
+
 class CloseTicketButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="Finalizar atendimento", style=discord.ButtonStyle.secondary, custom_id="intermediacao:close_ticket")
+        super().__init__(label="Finalizar Atendimento", style=discord.ButtonStyle.secondary,
+                         custom_id="intermediacao:close_ticket", emoji=emoji("pp_confirmar"))
 
     async def callback(self, interaction: discord.Interaction):
         await close_ticket(interaction)
@@ -366,38 +409,36 @@ class CloseTicketButton(discord.ui.Button):
 
 class PublicTicketPanel(discord.ui.LayoutView):
     """Primeira mensagem pública: informações do serviço e consulta de taxas."""
-    def __init__(self, guild_id=None):
+    def __init__(self, guild_id=None, draft=None):
         super().__init__(timeout=None)
         cfg = get_config(guild_id) if guild_id else None
-        title = cfg["middleman_panel_title"] if cfg else "Central de Middleman"
-        description = cfg["middleman_panel_description"] if cfg else "Negocie com mais segurança usando nosso serviço de Middleman. Nossa equipe acompanha a intermediação do início ao fim."
-        banner_url = (cfg["middleman_panel_banner_url"] or "").strip() if cfg else ""
-        thumbnail_url = (cfg["middleman_panel_thumbnail_url"] or "").strip() if cfg else ""
-        panel_items = []
+        if draft:
+            title, description, banner_url, thumbnail_url = draft
+        else:
+            title = cfg["middleman_panel_title"] if cfg else "Central de Middleman"
+            description = cfg["middleman_panel_description"] if cfg else "Negocie com mais segurança usando nosso serviço de Middleman. Nossa equipe acompanha a intermediação do início ao fim."
+            banner_url = (cfg["middleman_panel_banner_url"] or "").strip() if cfg else ""
+            thumbnail_url = (cfg["middleman_panel_thumbnail_url"] or "").strip() if cfg else ""
+        items = []
         if banner_url:
-            panel_items.append(discord.ui.MediaGallery(
+            items.append(discord.ui.MediaGallery(
                 discord.MediaGalleryItem(media=banner_url, description="Banner do painel Middleman")
             ))
-        panel_items.append(discord.ui.TextDisplay(f"# {discord.utils.escape_markdown(title)}"))
-        panel_items.append(discord.ui.Separator())
+        items.append(md(f"## {discord.utils.escape_markdown(title)}"))
         if thumbnail_url:
-            panel_items.append(discord.ui.Section(
-                discord.ui.TextDisplay(description),
+            items.append(discord.ui.Section(
+                md(description or " "),
                 accessory=discord.ui.Thumbnail(thumbnail_url, description="Imagem de perfil do Middleman")
             ))
         else:
-            panel_items.append(discord.ui.TextDisplay(description))
-        panel_items.extend([
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("Leia os termos, regras e taxas antes de solicitar."),
-            discord.ui.ActionRow(
-                PublicInfoButton("Termos", "middleman:terms"),
-                PublicInfoButton("Regras", "middleman:rules"),
-                PublicInfoButton("Taxas", "middleman:fees")
-            )
-        ])
-        container = discord.ui.Container(*panel_items, accent_color=ACCENT_COLOR)
-        self.add_item(container)
+            items.append(md(description or " "))
+        for label, custom_id, text in (
+            ("Termos", "middleman:terms", "Consulte os termos do serviço antes de solicitar um Middleman."),
+            ("Regras", "middleman:rules", "Conheça as regras que valem durante toda a negociação."),
+            ("Taxas", "middleman:fees", "Veja quanto é cobrado pela intermediação."),
+        ):
+            items += [discord.ui.Separator(), md(text), discord.ui.ActionRow(PublicInfoButton(label, custom_id))]
+        self.add_item(box(*items))
 
 
 async def refresh_middleman_public_panel(guild: discord.Guild):
@@ -442,12 +483,11 @@ class MiddlemanRequestPanel(discord.ui.LayoutView):
     """Segunda mensagem pública, com a escolha do tipo de atendimento."""
     def __init__(self):
         super().__init__(timeout=None)
-        self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay("# Solicitar Middleman"),
+        self.add_item(box(
+            md("## Solicitar Middleman"),
+            md("Escolha a modalidade para abrir um atendimento com a equipe."),
             discord.ui.Separator(),
-            discord.ui.TextDisplay("Escolha a modalidade."),
-            discord.ui.ActionRow(MiddlemanRequestSelect()),
-            accent_color=ACCENT_COLOR
+            discord.ui.ActionRow(MiddlemanRequestSelect())
         ))
 
 
@@ -456,20 +496,18 @@ def middleman_info_view(title: str, content: str, banner_url: str = "", thumbnai
     items = []
     if banner_url:
         items.append(discord.ui.MediaGallery(
-            discord.MediaGalleryItem(media=banner_url, description=f"Banner - {title}")
+            discord.MediaGalleryItem(media=banner_url, description=f"Banner - {title}"[:1024])
         ))
-    items.append(discord.ui.TextDisplay(f"# {discord.utils.escape_markdown(title)}"))
+    items.append(md(f"## {discord.utils.escape_markdown(title)}"))
     items.append(discord.ui.Separator())
     if thumbnail_url:
         items.append(discord.ui.Section(
-            discord.ui.TextDisplay(content or " "),
-            accessory=discord.ui.Thumbnail(thumbnail_url, description=f"Imagem - {title}")
+            md(content or " "),
+            accessory=discord.ui.Thumbnail(thumbnail_url, description=f"Imagem - {title}"[:1024])
         ))
     else:
-        items.append(discord.ui.TextDisplay(content or " "))
-    view = discord.ui.LayoutView(timeout=180)
-    view.add_item(discord.ui.Container(*items, accent_color=ACCENT_COLOR))
-    return view
+        items.append(md(content or " "))
+    return layout(*items, timeout=180)
 
 
 class PublicInfoButton(discord.ui.Button):
@@ -500,16 +538,13 @@ class PublicInfoButton(discord.ui.Button):
 class TicketControlView(discord.ui.LayoutView):
     def __init__(self):
         super().__init__(timeout=None)
-        container = discord.ui.Container(
-            discord.ui.TextDisplay("# Atendimento aberto"),
+        self.add_item(box(
+            md(f"# {em('pp_ticket')}Atendimento Aberto"),
             discord.ui.Separator(),
-            discord.ui.TextDisplay(
-                "Descreva sua solicitação. Ao terminar, use Finalizar atendimento."
-            ),
-            discord.ui.ActionRow(CloseTicketButton()),
-            accent_color=ACCENT_COLOR
-        )
-        self.add_item(container)
+            md("> Descreva sua solicitação e, ao terminar, clique em **Finalizar Atendimento**:"),
+            discord.ui.Separator(),
+            discord.ui.ActionRow(CloseTicketButton())
+        ))
 
 
 # ============================================================
@@ -527,17 +562,27 @@ PANEL_SECTIONS = {
 PANEL_PAGES = {
     "ticket": "Ticket",
     "look": "Personalização",
-    "stats": "Análise",
+    "stats": "Análises",
     "settings": "Configurações"
 }
+PAGE_ICONS = {"ticket": "an_ingresso", "look": "an_pincel", "stats": "an_grafico", "settings": "an_engrenagem"}
 
 # Subpágina -> (título, página anterior)
+# Subpágina -> (título, página anterior, emoji)
 PANEL_SUBPAGES = {
-    "access": ("Categoria e equipe", "ticket"),
-    "logs": ("Logs dos tickets", "ticket"),
-    "admins": ("Administradores", "settings"),
-    "fees": ("Valores e taxas", "settings"),
-    "publish": ("Publicação", "settings")
+    "category": ("Categoria Do Ticket", "ticket", "an_pasta"),
+    "staff": ("Cargos De Atendimento", "ticket", "an_usuario"),
+    "logs": ("Logs Dos Tickets", "ticket", "an_canal"),
+    "admins": ("Cargos Administradores", "settings", "an_comandos"),
+    "fees": ("Valores E Taxas", "settings", "pp_valor"),
+    "publish": ("Publicação", "settings", "an_megafone"),
+    "editor": ("Editar Mensagem", "look", "an_pincel")
+}
+SECTION_ABOUT = {
+    "main": "Primeira mensagem do canal, com os botões de Termos, Regras e Taxas.",
+    "terms": "Mensagem exibida pelo botão **Termos**.",
+    "rules": "Mensagem exibida pelo botão **Regras**.",
+    "fees": "Mensagem exibida pelo botão **Taxas**."
 }
 
 
@@ -561,8 +606,8 @@ async def deny_if_not_admin(interaction: discord.Interaction) -> bool:
 
 
 class PanelButton(discord.ui.Button):
-    def __init__(self, label, handler):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
+    def __init__(self, label, handler, icon=None, style=discord.ButtonStyle.secondary):
+        super().__init__(label=label, style=style, emoji=emoji(icon) if icon else None)
         self.handler = handler
 
     async def callback(self, interaction: discord.Interaction):
@@ -570,41 +615,46 @@ class PanelButton(discord.ui.Button):
 
 
 class AdminPanel(discord.ui.LayoutView):
-    def __init__(self, guild: discord.Guild, page="home", section="main", notice=None):
+    def __init__(self, guild: discord.Guild, page="home", section="main", notice=None, draft=None, saved=False):
         super().__init__(timeout=900)
         self.guild = guild
         self.page = page
         self.section = section
+        self.draft = draft  # [título, texto, banner, miniatura] ainda não salvos no editor
+        self.saved = saved
         cfg = get_config(guild.id)
 
         if page == "home":
-            items = self.build_home(cfg)
-        else:
-            title, parent = PANEL_SUBPAGES.get(page, (PANEL_PAGES.get(page), "home"))
-            items = [discord.ui.TextDisplay(f"## {title}"), discord.ui.Separator()]
-            items += getattr(self, f"build_{page}")(cfg)
-            items += [discord.ui.Separator(), discord.ui.ActionRow(PanelButton("Voltar", self.go(parent)))]
+            self.add_item(box(*self.build_home(cfg), *([md(f"-# {notice}")] if notice else [])))
+            return
+        if page == "editor":
+            self.build_editor(cfg, notice)
+            return
+        title, parent, icon = PANEL_SUBPAGES.get(page) or (PANEL_PAGES[page], "home", PAGE_ICONS[page])
+        items = getattr(self, f"build_{page}")(cfg)
         if notice:
-            items.append(discord.ui.TextDisplay(f"-# {notice}"))
-        self.add_item(discord.ui.Container(*items, accent_color=ACCENT_COLOR))
+            items.append(md(f"-# {notice}"))
+        self.add_item(box(md(f"## {em(icon)}{title}"), *items))
+        self.add_item(discord.ui.ActionRow(PanelButton("Voltar", self.go(parent), "an_voltar")))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return not await deny_if_not_admin(interaction)
 
-    async def show(self, interaction, page=None, section=None, notice=None):
+    async def show(self, interaction, page=None, section=None, notice=None, draft=None, saved=False):
         await interaction.response.edit_message(
-            view=AdminPanel(interaction.guild, page or self.page, section or self.section, notice)
+            view=AdminPanel(interaction.guild, page or self.page, section or self.section, notice, draft, saved)
         )
         self.stop()
 
-    def go(self, page):
+    def go(self, page, section=None):
         async def handler(interaction):
-            await self.show(interaction, page)
+            await self.show(interaction, page, section)
         return handler
 
     # ---------- Páginas ----------
-    def nav(self, *keys):
-        return discord.ui.ActionRow(*(PanelButton(PANEL_SUBPAGES[key][0], self.go(key)) for key in keys))
+    def nav(self, key, label=None):
+        title, _, icon = PANEL_SUBPAGES[key]
+        return PanelButton(label or title, self.go(key), icon)
 
     def build_home(self, cfg):
         guild = self.guild
@@ -616,10 +666,12 @@ class AdminPanel(discord.ui.LayoutView):
             ("taxas", get_middleman_fee_rules(guild.id)),
         ) if not ok]
         return [
-            discord.ui.TextDisplay("## Painel"),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay(f"Pendente: {', '.join(missing)}." if missing else "Tudo configurado."),
-            discord.ui.ActionRow(*(PanelButton(name, self.go(key)) for key, name in PANEL_PAGES.items())),
+            md("## Middleman Automatic"),
+            md("> Gerencie os tickets, a personalização, as análises e as configurações do Middleman:"),
+            sep(),
+            md(f"**Pendências:** {', '.join(missing)}" if missing else "**Situação:** Tudo configurado"),
+            sep(),
+            discord.ui.ActionRow(*(PanelButton(name, self.go(key), PAGE_ICONS[key]) for key, name in PANEL_PAGES.items())),
         ]
 
     def build_ticket(self, cfg):
@@ -635,56 +687,71 @@ class AdminPanel(discord.ui.LayoutView):
             await interaction.response.send_modal(MiddlemanInactivityModal(self))
 
         return [
-            discord.ui.TextDisplay(
-                f"Categoria: {category.name if category else 'não definida'}\n"
-                f"Equipe: {', '.join(r.mention for r in staff) if staff else 'não definida'}\n"
-                f"Log privada: {private.mention if private else 'não definida'}\n"
-                f"Log pública: {public.mention if public else 'não definida'}\n"
-                f"Limite por usuário: {cfg['ticket_limit']}\n"
-                f"Fechamento por inatividade: {cfg['middleman_inactivity_minutes']} min"
-            ),
-            self.nav("access", "logs"),
-            discord.ui.ActionRow(PanelButton("Limite", limit), PanelButton("Inatividade", inactivity)),
+            md("> Configure o sistema de atendimento e gerencie as permissões da equipe:"),
+            discord.ui.Separator(),
+            md(f"**Categoria Atual:**\n{category.name if category else 'Nenhuma'}"),
+            sep(),
+            md(f"**Cargos Responsáveis Pelo Atendimento:**\n{' '.join(r.mention for r in staff) or 'Nenhum'}"),
+            sep(),
+            md(f"**Canais De Logs:**\n• **Privado:** {private.mention if private else 'Não definido'}\n"
+               f"• **Público:** {public.mention if public else 'Não definido'}"),
+            sep(),
+            md(f"**Limite De Tickets Por Pessoa:** {cfg['ticket_limit']}\n"
+               f"**Fechamento Por Inatividade:** {cfg['middleman_inactivity_minutes']} min"),
+            sep(),
+            discord.ui.ActionRow(self.nav("category"), self.nav("staff"), PanelButton("Limite De Tickets", limit, "an_limite")),
+            discord.ui.ActionRow(self.nav("logs"), PanelButton("Inatividade", inactivity, "ic_relogio")),
         ]
 
     def build_settings(self, cfg):
         admins = configured_roles(self.guild, cfg["admin_role_ids"])
         channel = configured_channel(self.guild, cfg["panel_channel_id"])
         return [
-            discord.ui.TextDisplay(
-                f"Administradores: {', '.join(r.mention for r in admins) if admins else 'só os do servidor'}\n"
-                f"Taxas: {len(get_middleman_fee_rules(self.guild.id))} faixa(s)\n"
-                f"Canal do painel: {channel.mention if channel else 'não definido'}"
-            ),
-            self.nav("admins", "fees", "publish"),
+            md("> Gerencie os administradores, as taxas e a publicação dos painéis:"),
+            discord.ui.Separator(),
+            md(f"### {em('an_usuario')}Administradores\n> Cargos com acesso ao painel e aos tickets:\n\n"
+               f"{' '.join(r.mention for r in admins) or 'Somente os administradores do servidor'}"),
+            sep(),
+            md(f"### {em('pp_valor')}Taxas\n> Cobrança aplicada conforme o valor da negociação:\n\n"
+               f"• **Faixas Cadastradas:** {len(get_middleman_fee_rules(self.guild.id))}"),
+            sep(),
+            md(f"### {em('an_canal')}Canal Do Painel\n> Canal onde os membros solicitam um Middleman:\n\n"
+               f"{channel.mention if channel else 'Não definido'}"),
+            sep(),
+            discord.ui.ActionRow(self.nav("admins"), self.nav("fees"), self.nav("publish")),
         ]
 
     def build_stats(self, cfg):
         stats = ticket_statistics(self.guild.id)
 
-        def line(label, data):
-            return f"{label}: {data['closed']} encerrados, {data['done']} atendimentos, R$ {money_text(data['value'])}"
-
-        ranking = "\n".join(f"<@{uid}>: {total}" for uid, total in stats["middlemen"]) or "Sem dados"
-
         async def refresh(interaction):
             await self.show(interaction)
 
-        return [
-            discord.ui.TextDisplay(
-                f"Total de tickets: {stats['open'] + stats['all']['closed']}\n"
-                f"Abertos: {stats['open']}\n"
-                f"Encerrados: {stats['all']['closed']}\n"
-                f"Atendimentos realizados: {stats['all']['done']}\n"
-                f"Valor movimentado: R$ {money_text(stats['all']['value'])}"
-            ),
+        total = stats["all"]
+        items = [
+            md("> Acompanhe o desempenho dos atendimentos em cada período:"),
             discord.ui.Separator(),
-            discord.ui.TextDisplay("\n".join([line("Hoje", stats["today"]), line("7 dias", stats["week"]), line("30 dias", stats["month"])])),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay(f"### Tickets finalizados por middleman\n{ranking}"),
-            discord.ui.TextDisplay("-# Atendimento realizado é o confirmado pelos dois participantes."),
-            discord.ui.ActionRow(PanelButton("Atualizar", refresh)),
+            md("### Visão Geral\n"
+               f"• **Total De Tickets:** {stats['open'] + total['closed']}\n"
+               f"• **Abertos Agora:** {stats['open']}\n"
+               f"• **Encerrados:** {total['closed']}\n"
+               f"• **Atendimentos Realizados:** {total['done']}\n"
+               f"• **Valor Movimentado:** R$ {money_text(total['value'])}"),
         ]
+        for label, key in (("Hoje", "today"), ("Últimos 7 Dias", "week"), ("Últimos 30 Dias", "month")):
+            data = stats[key]
+            items += [discord.ui.Separator(), md(
+                f"### {em('ic_calendario')}{label}\n• **Encerrados:** {data['closed']}\n"
+                f"• **Atendimentos:** {data['done']}\n• **Valor:** R$ {money_text(data['value'])}")]
+        ranking = "\n".join(f"• <@{uid}>: {count}" for uid, count in stats["middlemen"]) or "• Sem dados"
+        items += [
+            discord.ui.Separator(),
+            md(f"### {em('an_usuario')}Tickets Finalizados Por Middleman\n{ranking}"),
+            discord.ui.Separator(visible=False),
+            md("> Atendimento realizado é o confirmado pelos dois participantes:"),
+            discord.ui.ActionRow(PanelButton("Atualizar", refresh, "an_grafico")),
+        ]
+        return items
 
     def channel_picker(self, field, placeholder, channel_type, success):
         current = configured_channel(self.guild, get_config(self.guild.id)[field])
@@ -723,33 +790,49 @@ class AdminPanel(discord.ui.LayoutView):
         select.callback = selected
         return discord.ui.ActionRow(select)
 
-    def build_access(self, cfg):
+    def build_category(self, cfg):
         category = configured_channel(self.guild, cfg["ticket_category_id"])
-        staff = ", ".join(r.mention for r in configured_roles(self.guild, cfg["staff_role_ids"]))
         return [
-            discord.ui.TextDisplay(f"Categoria: {category.name if category else 'Não configurada'}\n-# Onde os tickets são criados."),
-            self.channel_picker("ticket_category_id", "Escolher categoria", discord.ChannelType.category, "Categoria"),
+            md("> Selecione a categoria na qual os tickets de atendimento serão criados:\n\n"
+               f"**Categoria Atual:** {category.name if category else 'Nenhuma'}"),
             discord.ui.Separator(),
-            discord.ui.TextDisplay(f"Equipe de atendimento: {staff or 'Nenhum'}\n-# Middlemans. Veem e finalizam os tickets."),
-            self.role_picker("staff_role_ids", "Escolher equipe", "Cargos da equipe"),
+            self.channel_picker("ticket_category_id", "Selecione a categoria", discord.ChannelType.category, "Categoria"),
+        ]
+
+    def role_list(self, value):
+        return "\n".join(f"• {r.mention}" for r in configured_roles(self.guild, value))
+
+    def build_staff(self, cfg):
+        return [
+            md("> Os cargos selecionados poderão visualizar e finalizar os tickets abertos a partir de agora:\n\n"
+               "> A nova seleção substituirá a lista atual:\n\n"
+               f"**Cargos Atuais:**\n{self.role_list(cfg['staff_role_ids']) or 'Nenhum cargo de atendimento.'}"),
+            discord.ui.Separator(),
+            self.role_picker("staff_role_ids", "Selecione os cargos", "Cargos de atendimento"),
         ]
 
     def build_admins(self, cfg):
-        admins = ", ".join(r.mention for r in configured_roles(self.guild, cfg["admin_role_ids"]))
         return [
-            discord.ui.TextDisplay(f"Administradores: {admins or 'Nenhum'}\n-# Acessam o painel e os tickets."),
-            self.role_picker("admin_role_ids", "Escolher administradores", "Cargos administradores"),
+            md("> Os cargos selecionados poderão acessar o painel e todos os tickets:\n\n"
+               "> A nova seleção substituirá a lista atual:\n\n"
+               f"**Cargos Atuais:**\n{self.role_list(cfg['admin_role_ids']) or 'Nenhum cargo administrador.'}"),
+            discord.ui.Separator(),
+            self.role_picker("admin_role_ids", "Selecione os cargos", "Cargos administradores"),
         ]
 
     def build_logs(self, cfg):
         private = configured_channel(self.guild, cfg["log_channel_id"])
         public = configured_channel(self.guild, cfg["public_log_channel_id"])
         return [
-            discord.ui.TextDisplay(f"Privada: {private.mention if private else 'Não configurada'}\n-# Necessária para finalizar tickets."),
-            self.channel_picker("log_channel_id", "Escolher log privada", discord.ChannelType.text, "Log privada"),
+            md("> Selecione os canais que recebem os registros dos atendimentos:"),
             discord.ui.Separator(),
-            discord.ui.TextDisplay(f"Pública: {public.mention if public else 'Não configurada'}\n-# Negociações concluídas."),
-            self.channel_picker("public_log_channel_id", "Escolher log pública", discord.ChannelType.text, "Log pública"),
+            md(f"### {em('an_canal')}Log Privada\n> Necessária para finalizar tickets e arquivar o histórico:\n\n"
+               f"**Canal Atual:** {private.mention if private else 'Nenhum'}"),
+            self.channel_picker("log_channel_id", "Selecione a log privada", discord.ChannelType.text, "Log privada"),
+            sep(),
+            md(f"### {em('an_megafone')}Log Pública\n> Registro das negociações concluídas:\n\n"
+               f"**Canal Atual:** {public.mention if public else 'Nenhum'}"),
+            self.channel_picker("public_log_channel_id", "Selecione a log pública", discord.ChannelType.text, "Log pública"),
         ]
 
     def build_fees(self, cfg):
@@ -757,7 +840,7 @@ class AdminPanel(discord.ui.LayoutView):
         lines = []
         for rule in rules[:20]:
             fee = f"R$ {money_text(rule['value'])}" if rule["type"] == "fixed" else f"{rule['value']}%"
-            lines.append(f"R$ {money_text(rule['min'])} a R$ {money_text(rule['max'])}: {fee}")
+            lines.append(f"• **R$ {money_text(rule['min'])} a R$ {money_text(rule['max'])}:** {fee}")
         if len(rules) > 20:
             lines.append(f"-# e mais {len(rules) - 20} faixa(s)")
 
@@ -778,61 +861,92 @@ class AdminPanel(discord.ui.LayoutView):
             await self.show(interaction, "fees", "main")
 
         if self.section == "confirm_clear":
-            actions = [PanelButton("Apagar todas", confirm), PanelButton("Cancelar", cancel)]
+            actions = [PanelButton("Apagar Todas", confirm, "an_confirmar"),
+                       PanelButton("Cancelar", cancel, "pp_cancelar", discord.ButtonStyle.danger)]
         else:
             actions = [
-                PanelButton("Taxa fixa", add("fixed")),
-                PanelButton("Taxa %", add("percent")),
-                PanelButton("Limpar", clear),
+                PanelButton("Taxa Fixa", add("fixed"), "pp_valor"),
+                PanelButton("Taxa Percentual", add("percent"), "an_etiqueta"),
+                PanelButton("Limpar Faixas", clear, "an_lixeira"),
             ]
         return [
-            discord.ui.TextDisplay("-# Cobrança por valor da negociação."),
-            discord.ui.TextDisplay("\n".join(lines) or "Nenhuma faixa"),
+            md("> Configure a cobrança conforme o valor da negociação:"),
+            discord.ui.Separator(),
+            md("\n".join(lines) or "> Nenhuma faixa foi cadastrada até o momento:"),
+            sep(),
             discord.ui.ActionRow(*actions),
         ]
 
     def build_look(self, cfg):
+        items = [md("> Personalize as mensagens públicas do sistema de Middleman:")]
+
+        def category(title, icon, description):
+            items.extend([sep(), md(f"### {em(icon)}{title}\n> {description}")])
+
+        def entry(title, description, key):
+            items.append(discord.ui.Section(
+                md(f"**{title}**\n> {description}"),
+                accessory=PanelButton("Configurar", self.go("editor", key), "an_engrenagem")))
+
+        category("Painel Público", "an_megafone", "Configure a mensagem publicada no canal do painel:")
+        entry("Painel Do Middleman", "Título, descrição e imagens da primeira mensagem:", "main")
+        category("Informações", "an_documento", "Configure o que cada botão do painel público mostra:")
+        entry("Termos", "Mensagem de termos do serviço:", "terms")
+        entry("Regras", "Mensagem de regras da negociação:", "rules")
+        entry("Taxas", "Mensagem explicativa sobre as taxas:", "fees")
+        return items
+
+    def build_editor(self, cfg, notice=None):
         section = self.section if self.section in PANEL_SECTIONS else "main"
-        title_field, text_field, banner_field, thumbnail_field, _ = PANEL_SECTIONS[section]
-        select = discord.ui.Select(options=[
-            discord.SelectOption(label=data[4], value=key, default=key == section)
-            for key, data in PANEL_SECTIONS.items()
-        ])
+        fields = PANEL_SECTIONS[section][:4]
+        label = PANEL_SECTIONS[section][4]
+        stored = [cfg[field] or "" for field in fields]
+        draft = list(self.draft or stored)
+        changed = draft != stored
+        status = ("> Existem alterações pendentes, clique em **Salvar** para aplicá-las:" if changed else
+                  "> As alterações foram salvas com sucesso, confira o resultado abaixo:" if self.saved else
+                  "> Confira abaixo a prévia atual da mensagem:")
+        head = f"## {em('an_pincel')}{label}\n> {SECTION_ABOUT[section]}\n\n{status}"
+        if notice:
+            head += f"\n\n-# {notice}"
+        self.add_item(box(md(head)))
 
-        async def choose(interaction):
-            await self.show(interaction, "look", select.values[0])
+        title, text, banner, thumbnail = draft
+        if not text and section == "fees":
+            text = "As informações sobre as taxas ainda não foram configuradas."
+        # O limite do Discord vale para a tela toda: encurta só a prévia, o texto salvo fica inteiro.
+        room = 3500 - len(head) - len(title)
+        if len(text) > room:
+            text = text[:room - 3] + "..."
+        preview = (PublicTicketPanel(self.guild.id, [title, text, banner, thumbnail]) if section == "main"
+                   else middleman_info_view(title, text, banner, thumbnail))
+        for item in preview.walk_children():
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True  # prévia: os botões não agem
+        for item in list(preview.children):
+            self.add_item(item)
+        preview.stop()
 
-        async def edit(interaction):
-            await interaction.response.send_modal(MiddlemanSectionModal(section, get_config(interaction.guild.id), self))
+        def field(label, index, icon):
+            async def handler(interaction):
+                await interaction.response.send_modal(MiddlemanSectionModal(self, section, index, draft))
+            return PanelButton(label, handler, icon)
 
-        async def preview(interaction):
-            current = get_config(interaction.guild.id)
-            if section == "main":
-                view = PublicTicketPanel(interaction.guild.id)
-                # Prévia sem botões ativos, para não duplicar as ações do painel público.
-                for item in view.walk_children():
-                    if isinstance(item, discord.ui.Button):
-                        item.disabled = True
-                view.stop()
-            else:
-                content = current[text_field] or ("As informações sobre as taxas ainda não foram configuradas." if section == "fees" else "")
-                view = middleman_info_view(current[title_field], content, current[banner_field], current[thumbnail_field])
-            await interaction.response.send_message(view=view, ephemeral=True)
+        async def save(interaction):
+            try:
+                for name, value in zip(fields, draft):
+                    update_config(interaction.guild.id, name, value)
+            except Exception:
+                log.exception("Falha ao salvar a configuração da seção Middleman.")
+                return await interaction.response.send_message("Ocorreu um erro ao salvar. Tente novamente.", ephemeral=True)
+            await self.show(interaction, saved=True)
+            await refresh_middleman_public_panel(interaction.guild)
 
-        select.callback = choose
-        text = (cfg[text_field] or "").strip()
-        excerpt = discord.utils.escape_markdown(text[:200] + ("..." if len(text) > 200 else "")) if text else "Vazio"
-        return [
-            discord.ui.TextDisplay("-# Textos e imagens públicos."),
-            discord.ui.ActionRow(select),
-            discord.ui.TextDisplay(
-                f"Título: {discord.utils.escape_markdown(cfg[title_field] or '')}\n"
-                f"Texto: {excerpt}\n"
-                f"Banner: {'definido' if cfg[banner_field] else 'sem imagem'}\n"
-                f"Miniatura: {'definida' if cfg[thumbnail_field] else 'sem imagem'}"
-            ),
-            discord.ui.ActionRow(PanelButton("Editar", edit), PanelButton("Prévia", preview)),
-        ]
+        self.add_item(discord.ui.ActionRow(
+            field("Título", 0, "pl_titulo"), field("Descrição", 1, "pl_descricao"),
+            field("Banner", 2, "pl_banner"), field("Miniatura", 3, "ga_foto")))
+        self.add_item(discord.ui.ActionRow(PanelButton("Salvar", save, "an_confirmar"),
+                                           PanelButton("Voltar", self.go("look", section), "an_voltar")))
 
     def build_publish(self, cfg):
         channel = configured_channel(self.guild, cfg["panel_channel_id"])
@@ -841,11 +955,11 @@ class AdminPanel(discord.ui.LayoutView):
             await publish_middleman_panel(interaction, self)
 
         return [
-            discord.ui.TextDisplay(f"Canal do painel: {channel.mention if channel else 'Não configurado'}\n-# Onde os membros pedem um Middleman."),
-            self.channel_picker("panel_channel_id", "Escolher canal", discord.ChannelType.text, "Canal"),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay("-# Envia os painéis públicos no canal."),
-            discord.ui.ActionRow(PanelButton("Publicar", publish)),
+            md("> Selecione o canal e publique os painéis onde os membros pedem um Middleman:\n\n"
+               f"**Canal Atual:** {channel.mention if channel else 'Nenhum'}"),
+            self.channel_picker("panel_channel_id", "Selecione o canal", discord.ChannelType.text, "Canal"),
+            sep(),
+            discord.ui.ActionRow(PanelButton("Publicar Painéis", publish, "an_megafone_on")),
         ]
 
 
@@ -861,10 +975,10 @@ class PanelModal(discord.ui.Modal):
 
 class MiddlemanInactivityModal(PanelModal):
     def __init__(self, panel):
-        super().__init__(panel, title="Inatividade dos tickets")
+        super().__init__(panel, title="Inatividade Dos Tickets")
         cfg = get_config(panel.guild.id)
         self.minutes = discord.ui.TextInput(
-            label="Minutos sem atividade para fechar", placeholder="Ex.: 5",
+            label="Minutos Sem Atividade Para Fechar", placeholder="Ex.: 5",
             default=str(int(cfg["middleman_inactivity_minutes"] or 5)), min_length=1, max_length=4
         )
         self.add_item(self.minutes)
@@ -882,9 +996,9 @@ class MiddlemanInactivityModal(PanelModal):
 
 class TicketLimitModal(PanelModal):
     def __init__(self, panel):
-        super().__init__(panel, title="Limite por usuário")
+        super().__init__(panel, title="Limite De Tickets")
         self.limit = discord.ui.TextInput(
-            label="Máximo de tickets abertos (1 a 10)",
+            label="Máximo Por Pessoa (1 a 10)",
             default=str(get_config(panel.guild.id)["ticket_limit"]), min_length=1, max_length=2
         )
         self.add_item(self.limit)
@@ -901,63 +1015,46 @@ class TicketLimitModal(PanelModal):
 
 
 class MiddlemanSectionModal(PanelModal):
-    """Editor de cada conteúdo público: título, texto, banner e miniatura."""
-    def __init__(self, section: str, cfg, panel):
-        title_field, description_field, banner_field, thumbnail_field, label = PANEL_SECTIONS[section]
-        super().__init__(panel, title=f"Editar: {label}"[:45])
-        self.section = section
-        self.title_input = discord.ui.TextInput(
-            label="Título", default=(cfg[title_field] or "")[:100] or None,
-            placeholder="Título exibido nessa mensagem", required=True, max_length=100
+    """Edita um campo da mensagem pública; só vai para o banco ao clicar em Salvar."""
+    FIELDS = (
+        ("Título", "Título exibido nessa mensagem", 100),
+        ("Descrição", "Texto exibido nessa mensagem", 3500),
+        ("Banner", "Link HTTPS direto da imagem; vazio remove", 500),
+        ("Miniatura", "Link HTTPS direto da imagem; vazio remove", 500),
+    )
+
+    def __init__(self, panel, section, index, draft):
+        label, placeholder, limit = self.FIELDS[index]
+        super().__init__(panel, title=f"{label}: {PANEL_SECTIONS[section][4]}"[:45])
+        self.section, self.index, self.draft = section, index, list(draft)
+        current = draft[index] or ""
+        self.value_input = discord.ui.TextInput(
+            label=label, default=current[:4000] or None, placeholder=placeholder, required=index == 0,
+            max_length=max(limit, min(len(current), 4000)),
+            style=discord.TextStyle.paragraph if index == 1 else discord.TextStyle.short
         )
-        self.description_input = discord.ui.TextInput(
-            label="Descrição / conteúdo", style=discord.TextStyle.paragraph,
-            default=(cfg[description_field] or "")[:4000] or None,
-            placeholder="Texto exibido nessa mensagem", required=False, max_length=4000
-        )
-        self.banner_input = discord.ui.TextInput(
-            label="URL do banner (opcional)", default=(cfg[banner_field] or "")[:500] or None,
-            placeholder="Link HTTPS direto da imagem; vazio remove", required=False, max_length=500
-        )
-        self.thumbnail_input = discord.ui.TextInput(
-            label="URL da imagem de perfil (opcional)", default=(cfg[thumbnail_field] or "")[:500] or None,
-            placeholder="Link HTTPS direto da imagem; vazio remove", required=False, max_length=500
-        )
-        for item in (self.title_input, self.description_input, self.banner_input, self.thumbnail_input):
-            self.add_item(item)
+        self.add_item(self.value_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        title_field, description_field, banner_field, thumbnail_field, label = PANEL_SECTIONS[self.section]
-        title = str(self.title_input.value).strip()
-        description = str(self.description_input.value).strip()
-        banner = str(self.banner_input.value).strip()
-        thumbnail = str(self.thumbnail_input.value).strip()
-        if not title:
+        value = str(self.value_input.value).strip()
+        if self.index == 0 and not value:
             return await interaction.response.send_message("O título não pode ficar vazio.", ephemeral=True)
-        for image_url in (banner, thumbnail):
-            if image_url:
-                parsed = urlparse(image_url)
-                if parsed.scheme != "https" or not parsed.netloc:
-                    return await interaction.response.send_message("As imagens precisam usar links HTTPS válidos.", ephemeral=True)
-        try:
-            update_config(interaction.guild.id, title_field, title)
-            update_config(interaction.guild.id, description_field, description)
-            update_config(interaction.guild.id, banner_field, banner)
-            update_config(interaction.guild.id, thumbnail_field, thumbnail)
-        except Exception:
-            log.exception("Falha ao salvar a configuração da seção Middleman.")
-            return await interaction.response.send_message("Ocorreu um erro ao salvar. Tente novamente.", ephemeral=True)
-        await self.panel.show(interaction, section=self.section, notice=f"{label} salvo.")
-        await refresh_middleman_public_panel(interaction.guild)
+        if self.index >= 2 and value:
+            parsed = urlparse(value)
+            if parsed.scheme != "https" or not parsed.netloc:
+                return await interaction.response.send_message("As imagens precisam usar links HTTPS válidos.", ephemeral=True)
+        draft = list(self.draft)
+        draft[self.index] = value
+        await self.panel.show(interaction, section=self.section, draft=draft)
 
 
 class MiddlemanFeeRangeModal(PanelModal):
     def __init__(self, fee_type, panel):
-        super().__init__(panel, title="Nova faixa de taxa fixa" if fee_type == "fixed" else "Nova faixa percentual")
+        super().__init__(panel, title="Nova Faixa De Taxa Fixa" if fee_type == "fixed" else "Nova Faixa Percentual")
         self.fee_type = fee_type
-        self.minimum = discord.ui.TextInput(label="Valor mínimo (R$)", placeholder="Ex.: 0,00", max_length=16)
-        self.maximum = discord.ui.TextInput(label="Valor máximo (R$)", placeholder="Ex.: 100,00", max_length=16)
-        self.fee = discord.ui.TextInput(label="Taxa em reais" if fee_type == "fixed" else "Porcentagem (%)", placeholder="Ex.: 2,50" if fee_type == "fixed" else "Ex.: 5", max_length=16)
+        self.minimum = discord.ui.TextInput(label="Valor Mínimo (R$)", placeholder="Ex.: 0,00", max_length=16)
+        self.maximum = discord.ui.TextInput(label="Valor Máximo (R$)", placeholder="Ex.: 100,00", max_length=16)
+        self.fee = discord.ui.TextInput(label="Taxa Em Reais" if fee_type == "fixed" else "Porcentagem (%)", placeholder="Ex.: 2,50" if fee_type == "fixed" else "Ex.: 5", max_length=16)
         self.add_item(self.minimum)
         self.add_item(self.maximum)
         self.add_item(self.fee)
@@ -1043,8 +1140,9 @@ async def auto_close_inactive_ticket(channel, data):
             )
             await log_channel.send(
                 view=log_components_view(
-                    "Ticket Middleman fechado por inatividade",
-                    f"O ticket foi fechado automaticamente após {int(cfg['middleman_inactivity_minutes'] or 5)} minuto(s) sem atividade, antes das confirmações.\nCanal: {channel.name}\nCódigo: `{ticket_code}`"
+                    "Ticket Middleman Fechado Por Inatividade",
+                    f"O ticket foi fechado automaticamente após {int(cfg['middleman_inactivity_minutes'] or 5)} minuto(s) sem atividade, antes das confirmações.\n\n• **Canal:** {channel.name}\n• **Código:** `{ticket_code}`",
+                    icon="ic_relogio"
                 )
             )
             await log_channel.send(file=discord.File(transcript, filename=filename))
@@ -1056,8 +1154,9 @@ async def auto_close_inactive_ticket(channel, data):
     try:
         await channel.send(
             view=log_components_view(
-                "Ticket fechado por inatividade",
-                "Este ticket foi fechado automaticamente porque não houve atividade dentro do prazo configurado, antes da confirmação dos dois participantes."
+                "Ticket Fechado Por Inatividade",
+                "Este ticket foi fechado automaticamente porque não houve atividade dentro do prazo configurado, antes da confirmação dos dois participantes.",
+                icon="ic_relogio"
             )
         )
     except discord.HTTPException:
@@ -1071,117 +1170,89 @@ async def auto_close_inactive_ticket(channel, data):
         log.exception("Não foi possível excluir o ticket inativo %s.", ticket_code)
 
 
-def v2_title(text):
-    return discord.ui.TextDisplay(f"## {text}")
-
-def v2_footer(text):
-    return discord.ui.TextDisplay(f"-# {text}")
 
 
-def log_components_view(title, description=None, sections=None, footer=None):
-    """Monta registros e recibos usando exclusivamente Discord Components V2."""
-    view = discord.ui.LayoutView(timeout=None)
-    components = [v2_title(title)]
+
+def log_components_view(title, description=None, sections=None, footer=None, icon=None, colour=ACCENT_COLOR):
+    """Monta avisos, registros e recibos usando exclusivamente Discord Components V2."""
+    components = [md(f"## {em(icon) if icon else ''}{title}")]
     if description:
-        components.extend([discord.ui.Separator(), discord.ui.TextDisplay(description)])
+        components.extend([discord.ui.Separator(), md(description)])
     section_text = "\n\n".join(
-        f"{heading}\n{value}" for heading, value in (sections or [])
+        f"**{heading}**\n{value}" for heading, value in (sections or [])
     )
     if section_text:
-        components.extend([discord.ui.Separator(), discord.ui.TextDisplay(section_text[:3900])])
+        components.extend([sep(), md(section_text[:3900])])
     if footer:
-        components.extend([discord.ui.Separator(), v2_footer(footer)])
-    view.add_item(discord.ui.Container(*components, accent_color=ACCENT_COLOR))
-    return view
+        components.extend([discord.ui.Separator(), md(f"-# {footer}")])
+    return layout(*components, colour=colour)
 
 def add_participant_view(ticket_code=None):
-    view = discord.ui.LayoutView(timeout=3600)
     select = discord.ui.UserSelect(
         placeholder="Selecione a outra pessoa da negociação",
         min_values=1,
         max_values=1
     )
     select.callback = participant_selected
-    add_id_button = AddParticipantByIdButton("Adicionar por ID", "middleman:add_id")
-    view.add_item(discord.ui.Container(
-        v2_title("Adicionar participante"),
+    add_id_button = AddParticipantByIdButton("Adicionar Por ID", "middleman:add_id")
+    return layout(
+        md(f"# {em('pp_participante')}Adicionar Participante"),
         discord.ui.Separator(),
-        discord.ui.TextDisplay(
-            "Selecione a outra pessoa ou informe o ID."
-        ),
+        md("> Selecione a outra pessoa da negociação ou informe o ID dela:"),
+        discord.ui.Separator(),
         discord.ui.ActionRow(select),
         discord.ui.ActionRow(add_id_button),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+        timeout=3600
+    )
 
 def role_layout(channel_id):
     data = negotiations[channel_id]
     payer = f"<@{data['payer']}>" if data["payer"] else "Aguardando seleção"
     receiver = f"<@{data['receiver']}>" if data["receiver"] else "Aguardando seleção"
-    view = discord.ui.LayoutView(timeout=3600)
-    view.add_item(discord.ui.Container(
-        v2_title("Solicitação de Middleman 1/2"),
-        discord.ui.TextDisplay(
-            "Escolha sua função.\n\n"
-            f"Pagador: {payer}\n"
-            f"Recebedor: {receiver}"
-        ),
-        discord.ui.TextDisplay(
-            "-# Confira antes de continuar."
-        ),
+    return layout(
+        md(f"# {em('pp_ticket')}Solicitação De Middleman 1/2"),
+        discord.ui.Separator(),
+        md(f"> Escolha sua função e confira antes de continuar:\n- **Pagador:** {payer}\n- **Recebedor:** {receiver}"),
+        discord.ui.Separator(),
         discord.ui.ActionRow(
-            MiddlemanRoleButton(channel_id, "payer", "Sou o pagador"),
-            MiddlemanRoleButton(channel_id, "receiver", "Sou o recebedor")
+            MiddlemanRoleButton(channel_id, "payer", "Sou O Pagador"),
+            MiddlemanRoleButton(channel_id, "receiver", "Sou O Recebedor")
         ),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+        timeout=3600
+    )
 
 def transaction_details_layout(channel_id):
     data = negotiations[channel_id]
     item = data["item"] or "Aguardando o recebedor informar o item"
     amount = data["amount"] or "Aguardando o pagador informar o valor"
-    view = discord.ui.LayoutView(timeout=3600)
-    view.add_item(discord.ui.Container(
-        v2_title("Solicitação de Middleman 2/2"),
-        discord.ui.TextDisplay(
-            "Item e valor da negociação.\n\n"
-            f"Item: {discord.utils.escape_markdown(item)}\n"
-            f"Valor: {discord.utils.escape_markdown(format_brl_display(amount))}"
-        ),
-        discord.ui.TextDisplay(
-            "-# Confira antes de continuar."
-        ),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+    return layout(
+        md(f"## {em('pp_conferir')}Solicitação De Middleman 2/2"),
+        discord.ui.Separator(),
+        md("**Informações Da Negociação**\n> Confira o item e o valor antes de continuar:\n\n"
+           f"* **Item:** {discord.utils.escape_markdown(item)}\n"
+           f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(amount))}"),
+        timeout=3600
+    )
 
 
 def item_prompt_layout(channel_id):
     data = negotiations[channel_id]
-    view = discord.ui.LayoutView(timeout=3600)
-    view.add_item(discord.ui.Container(
-        v2_title("Informar item da negociação"),
-        discord.ui.TextDisplay(
-            f"<@{data['receiver']}> informe o item que será vendido."
-        ),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+    return layout(
+        md(f"# {em('pp_editar')}Informar Item Da Negociação"),
+        discord.ui.Separator(),
+        md("> Envie neste canal o item que será vendido:"),
+        timeout=3600, mention=f"<@{data['receiver']}>"
+    )
 
 
 def amount_prompt_layout(channel_id):
     data = negotiations[channel_id]
-    view = discord.ui.LayoutView(timeout=3600)
-    view.add_item(discord.ui.Container(
-        v2_title("Informar valor da negociação"),
-        discord.ui.TextDisplay(
-            f"<@{data['payer']}> informe o valor total."
-        ),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+    return layout(
+        md(f"# {em('pp_valor')}Informar Valor Da Negociação"),
+        discord.ui.Separator(),
+        md("> Envie neste canal o valor total da negociação:"),
+        timeout=3600, mention=f"<@{data['payer']}>"
+    )
 
 
 def parse_money_decimal(value):
@@ -1280,26 +1351,19 @@ def summary_layout(channel_id, include_actions=False):
     fee_decimal, fee_label, _net_label = calculate_middleman_fee(guild_id, d["amount"])
     base = parse_money_decimal(d["amount"])
     total_due = (base + fee_decimal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    view = discord.ui.LayoutView(timeout=None)
-    view.add_item(discord.ui.Container(
-        v2_title("Resumo do serviço"),
+    return layout(
+        md(f"# {em('pp_ticket')}Resumo Do Serviço"),
         discord.ui.Separator(),
-        discord.ui.TextDisplay(
-            "### Dados da negociação\n"
-            f"Pagador: <@{d['payer']}>\n"
-            f"Recebedor: <@{d['receiver']}>\n"
-            f"Item/Produto: {discord.utils.escape_markdown(str(d['item']))}\n"
-            f"Valor informado: {discord.utils.escape_markdown(format_brl_display(d['amount']))}"
-        ),
+        md("**Dados Da Negociação**\n> Confira os dados informados:\n\n"
+           f"* **Pagador:** <@{d['payer']}>\n"
+           f"* **Recebedor:** <@{d['receiver']}>\n"
+           f"* **Item/Produto:** {discord.utils.escape_markdown(str(d['item']))}\n"
+           f"* **Valor Informado:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}"),
         discord.ui.Separator(),
-        discord.ui.TextDisplay(
-            "### Cobrança\n"
-            f"Taxa do Middleman: {fee_label}\n"
-            f"Total da cobrança (valor + taxa): R$ {money_text(total_due)}"
-        ),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+        md("**Cobrança**\n> Valores calculados pela tabela de taxas:\n\n"
+           f"* **Taxa Do Middleman:** {fee_label}\n"
+           f"* **Total Da Cobrança (Valor + Taxa):** R$ {money_text(total_due)}")
+    )
 
 
 def confirmation_layout(channel_id, mention_text=None, include_actions=True):
@@ -1309,32 +1373,24 @@ def confirmation_layout(channel_id, mention_text=None, include_actions=True):
     payer_ok = d["payer"] in confirmed
     receiver_ok = d["receiver"] in confirmed
     components = [
-        v2_title("Confirmação"),
+        md(f"## {em('pp_confirmar')}Confirmação {int(payer_ok) + int(receiver_ok)}/2"),
         discord.ui.Separator(),
-        discord.ui.TextDisplay(
-            "Os dois participantes precisam confirmar.\n\n"
-            f"Pagador: <@{d['payer']}> ({'confirmado' if payer_ok else 'pendente'})\n"
-            f"Recebedor: <@{d['receiver']}> ({'confirmado' if receiver_ok else 'pendente'})\n\n"
-            f"Confirmações: {int(payer_ok) + int(receiver_ok)}/2"
-        ),
+        md("> Os dois participantes precisam confirmar a negociação:\n\n"
+           f"* **Pagador:** <@{d['payer']}> ({'confirmado' if payer_ok else 'pendente'})\n"
+           f"* **Recebedor:** <@{d['receiver']}> ({'confirmado' if receiver_ok else 'pendente'})"),
+        discord.ui.Separator(),
     ]
     if include_actions:
         components.extend([
-            discord.ui.Separator(),
-            v2_footer("A próxima etapa começa após as duas confirmações."),
+            md("-# A próxima etapa começa após as duas confirmações."),
             discord.ui.ActionRow(
                 WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar"),
                 WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar")
             )
         ])
     else:
-        components.extend([
-            discord.ui.Separator(),
-            v2_footer("Confirmado. Aguardando a próxima etapa.")
-        ])
-    view = discord.ui.LayoutView(timeout=3600 if include_actions else None)
-    view.add_item(discord.ui.Container(*components, accent_color=ACCENT_COLOR))
-    return view
+        components.append(md("-# Confirmado. Aguardando a próxima etapa."))
+    return layout(*components, timeout=3600 if include_actions else None)
 
 async def track_stage_message(data, message):
     """Registra uma mensagem pertencente à etapa atual para removê-la na transição."""
@@ -1466,14 +1522,12 @@ async def grant_ticket_access(interaction, member):
 
 
 def participant_added_layout(member):
-    view = discord.ui.LayoutView(timeout=30)
-    view.add_item(discord.ui.Container(
-        v2_title("Participante adicionado"),
+    return layout(
+        md(f"## {em('pp_participante')}Participante Adicionado"),
         discord.ui.Separator(),
-        discord.ui.TextDisplay(f"{member.mention} foi adicionado ao ticket de Middleman."),
-        accent_color=ACCENT_COLOR
-    ))
-    return view
+        md(f"{member.mention} foi adicionado ao ticket de Middleman."),
+        timeout=30
+    )
 
 
 async def finish_add_participant_transition(interaction, member, previous_message):
@@ -1526,9 +1580,9 @@ async def participant_selected(interaction):
     await interaction.response.defer()
     await finish_add_participant_transition(interaction, member, previous_message)
 
-class AddByIdModal(discord.ui.Modal, title="Adicionar participante por ID"):
+class AddByIdModal(discord.ui.Modal, title="Adicionar Participante Por ID"):
     user_id = discord.ui.TextInput(
-        label="ID do usuário",
+        label="ID Do Usuário",
         placeholder="Digite o ID numérico do Discord",
         min_length=17,
         max_length=20
@@ -1556,7 +1610,8 @@ class AddByIdModal(discord.ui.Modal, title="Adicionar participante por ID"):
 class AddParticipantByIdButton(discord.ui.Button):
     """Botão exclusivo para adicionar um participante por ID dentro do ticket."""
     def __init__(self, label, custom_id, style=discord.ButtonStyle.secondary):
-        super().__init__(label=label, custom_id=custom_id, style=discord.ButtonStyle.secondary)
+        super().__init__(label=label, custom_id=custom_id, style=discord.ButtonStyle.secondary,
+                         emoji=emoji("pp_participante"))
 
     async def callback(self, interaction):
         data = negotiations.get(interaction.channel.id)
@@ -1566,7 +1621,8 @@ class AddParticipantByIdButton(discord.ui.Button):
 
 class MiddlemanRoleButton(discord.ui.Button):
     def __init__(self, channel_id, role, label):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
+        super().__init__(label=label, style=discord.ButtonStyle.secondary,
+                         emoji=emoji("pp_valor" if role == "payer" else "pp_participante"))
         self.channel_id = channel_id
         self.role = role
 
@@ -1623,7 +1679,9 @@ class MiddlemanRoleButton(discord.ui.Button):
 
 class WorkflowActionButton(discord.ui.Button):
     def __init__(self, channel_id, action, label):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
+        cancel = action == "cancel_attendance"
+        super().__init__(label=label, style=discord.ButtonStyle.danger if cancel else discord.ButtonStyle.secondary,
+                         emoji=emoji("pp_cancelar" if cancel else "pp_confirmar"))
         self.channel_id = channel_id
         self.action = action
 
@@ -1645,15 +1703,9 @@ class WorkflowActionButton(discord.ui.Button):
 
         if self.action == "cancel_attendance":
             data["stage"] = "cancelled"
-            view = discord.ui.LayoutView(timeout=None)
-            view.add_item(discord.ui.Container(
-                v2_title("Solicitação cancelada"),
-                discord.ui.Separator(),
-                discord.ui.TextDisplay(
-                    f"A solicitação foi cancelada por <@{interaction.user.id}>."
-                ),
-                accent_color=ACCENT_COLOR
-            ))
+            view = log_components_view(
+                "Solicitação Cancelada", f"<@{interaction.user.id}> cancelou a solicitação de Middleman.",
+                icon="pp_cancelar", colour=0xFF0000)
             await update_workflow_message(interaction, view)
             return
 
@@ -1681,12 +1733,12 @@ class WorkflowActionButton(discord.ui.Button):
                     cfg = get_config(interaction.guild.id)
                     await send_log(
                         interaction.guild, cfg,
-                        f"Status: Os dois participantes confirmaram a solicitação\n"
-                        f"Canal: {interaction.channel.mention}\n"
-                        f"Pagador: <@{data['payer']}> (`{data['payer']}`)\n"
-                        f"Recebedor: <@{data['receiver']}> (`{data['receiver']}`)\n"
-                        f"Item: {data['item']}\nValor: {format_brl_display(data['amount'])}",
-                        ticket_code=data.get("ticket_code"), title="Confirmação do Middleman concluída"
+                        f"• **Status:** Os dois participantes confirmaram a solicitação\n"
+                        f"• **Canal:** {interaction.channel.mention}\n"
+                        f"• **Pagador:** <@{data['payer']}> (`{data['payer']}`)\n"
+                        f"• **Recebedor:** <@{data['receiver']}> (`{data['receiver']}`)\n"
+                        f"• **Item:** {data['item']}\n• **Valor:** {format_brl_display(data['amount'])}",
+                        ticket_code=data.get("ticket_code"), title="Confirmação Do Middleman Concluída", icon="pp_confirmar"
                     )
 
 
@@ -2054,7 +2106,7 @@ async def create_ticket_transcript(channel: discord.TextChannel, ticket_code: st
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Transcript {html.escape(ticket_code)}</title>
 <style>
-:root{{--accent:#6d6f78;--bg:#111015;--panel:#1b1821;--panel-2:#24202c;--border:#383141;--text:#f2eef7;--muted:#aaa2b5;}}
+:root{{--accent:#9D00FF;--bg:#111015;--panel:#1b1821;--panel-2:#24202c;--border:#383141;--text:#f2eef7;--muted:#aaa2b5;}}
 *{{box-sizing:border-box}}
 body{{font-family:Inter,Arial,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:clamp(12px,3vw,30px);line-height:1.5}}
 main{{max-width:1050px;margin:0 auto}}
@@ -2155,21 +2207,21 @@ async def close_ticket(interaction: discord.Interaction):
             channel, ticket_code, interaction.user, data
         )
         private_log_view = log_components_view(
-            "Informações do Middleman",
+            "Informações Do Middleman",
             (
-                "Registro privado, Middleman PIX.\n\n"
-                f"Item/Produto: {item[:700]}\n"
-                f"Duração do ticket: {duration_text}\n"
-                f"ID do Ticket: `{channel.id}`\n\n"
-                "### Pagamento\n"
-                f"Taxa do MM: {calculate_middleman_fee(interaction.guild.id, amount)[1]}\n"
-                f"Valor após a taxa: {calculate_middleman_fee(interaction.guild.id, amount)[2]}\n"
-                "Recebedor:\n\n"
-                "### Adicionais\n"
-                "Disputa:\n"
-                "Atendente:\n"
-                "Status:"
+                "> Registro privado, Middleman PIX:\n\n"
+                f"• **Item/Produto:** {item[:700]}\n"
+                f"• **Duração Do Ticket:** {duration_text}\n"
+                f"• **ID Do Ticket:** `{channel.id}`"
             ),
+            [
+                ("Pagamento",
+                 f"• **Taxa Do MM:** {calculate_middleman_fee(interaction.guild.id, amount)[1]}\n"
+                 f"• **Valor Após A Taxa:** {calculate_middleman_fee(interaction.guild.id, amount)[2]}\n"
+                 "• **Recebedor:**"),
+                ("Adicionais", "• **Disputa:**\n• **Atendente:**\n• **Status:**"),
+            ],
+            icon="an_documento"
         )
         # Publica primeiro o registro visual privado e, em uma mensagem própria,
         # anexa o HTML para que ele apareça claramente como arquivo na conversa.
@@ -2188,34 +2240,38 @@ async def close_ticket(interaction: discord.Interaction):
     public_channel = interaction.guild.get_channel(cfg["public_log_channel_id"]) if cfg["public_log_channel_id"] else None
     if isinstance(public_channel, discord.TextChannel):
         public_log_view = log_components_view(
-            "Middleman PIX finalizado",
+            "Middleman PIX Finalizado",
             (
-                "Intermediação concluída.\n"
-                f"Participantes: {participants_text}\n"
-                f"Valor: {format_brl_display(amount)[:900]}\n"
-                f"Horário: {finished_time_text}"
+                "> Intermediação concluída:\n\n"
+                f"• **Participantes:** {participants_text}\n"
+                f"• **Valor:** {format_brl_display(amount)[:900]}\n"
+                f"• **Horário:** {finished_time_text}"
             ),
+            icon="pp_confirmar"
         )
         try:
             await public_channel.send(view=public_log_view)
         except discord.HTTPException:
             log.exception("Não foi possível publicar a log pública do atendimento %s.", ticket_code)
 
-    # Envia o recibo privado ao criador do ticket e aos participantes.
-    receipt_sections = [
-        ("Item", item[:900]),
-        ("Valor", format_brl_display(amount)[:900]),
-        ("Código do atendimento", f"`{ticket_code}`"),
+    # Envia o recibo privado ao criador do ticket e aos participantes (mesmo formato de DM da referência).
+    receipt_lines = [
+        f"{em('an_documento')}**Item:** {item[:900]}",
+        f"{em('an_etiqueta')}**Valor:** {format_brl_display(amount)[:900]}",
+        f"{em('an_ingresso')}**Código Do Atendimento:** `{ticket_code}`",
     ]
     for label, uid in (("Pagador", payer_id), ("Recebedor", receiver_id)):
         if uid:
             member = interaction.guild.get_member(uid)
             display = member.name if member else "Usuário Discord"
-            receipt_sections.append((label, f"{display}\nID: `{uid}`"))
-    receipt_view = log_components_view(
-        "Atendimento concluído",
-        "Guarde o código para falar com o suporte.",
-        receipt_sections,)
+            receipt_lines.append(f"{em('an_usuario')}**{label}:** {discord.utils.escape_markdown(display)} (`{uid}`)")
+    receipt_view = layout(
+        md(f"# {em('an_ingresso')}Atendimento Concluído!"),
+        discord.ui.Separator(),
+        md("> Olá, o seu atendimento foi finalizado. Guarde o código para falar com o suporte:"),
+        discord.ui.Separator(),
+        md("\n".join(receipt_lines))
+    )
     for uid in participants:
         try:
             user = interaction.guild.get_member(uid) or await bot.fetch_user(uid)
@@ -2239,7 +2295,7 @@ async def close_ticket(interaction: discord.Interaction):
         log.exception("Erro ao excluir o canal %s", channel.id)
 
 
-async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, title="Registro do sistema"):
+async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, title="Registro Do Sistema", icon="an_documento"):
     log_id = cfg["log_channel_id"]
     if not log_id:
         return
@@ -2248,11 +2304,12 @@ async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, ti
         try:
             sections = []
             if ticket_code:
-                sections.append(("Código do atendimento", f"`{ticket_code}`"))
+                sections.append(("Código Do Atendimento", f"`{ticket_code}`"))
             view = log_components_view(
                 title,
                 message[:3500],
-                sections,)
+                sections,
+                icon=icon)
             await channel.send(view=view)
         except discord.HTTPException:
             log.exception("Não foi possível enviar registro ao canal de logs.")
@@ -2344,13 +2401,13 @@ async def status_tickets(interaction: discord.Interaction):
     cfg = get_config(interaction.guild.id)
     if not isinstance(interaction.user, discord.Member) or not is_admin_member(interaction.user, cfg):
         return await interaction.response.send_message("Você não tem permissão para consultar esta configuração.", ephemeral=True)
-    view = discord.ui.LayoutView(timeout=120)
-    view.add_item(discord.ui.Container(
-        discord.ui.TextDisplay("# Status do sistema"),
+    view = layout(
+        md(f"## {em('an_engrenagem')}Status Do Sistema"),
+        md("> Confira a configuração atual do Middleman:"),
         discord.ui.Separator(),
-        discord.ui.TextDisplay(config_summary(interaction.guild, cfg)),
-        accent_color=ACCENT_COLOR
-    ))
+        md(config_summary(interaction.guild, cfg)),
+        timeout=120
+    )
     await interaction.response.send_message(view=view, ephemeral=True)
 
 
