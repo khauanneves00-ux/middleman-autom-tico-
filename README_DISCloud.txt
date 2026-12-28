@@ -24,5 +24,5 @@ Por padrão, o SQLite é criado ao lado do main.py. Também é possível definir
 DATABASE_PATH nas variáveis da aplicação para apontar para outro caminho
 gravável/persistente disponibilizado pela hospedagem.
 
-PAGAMENTOS (RZMPay):
-Opcionais. Veja PAGAMENTOS.md para as variáveis, o webhook e as limitações.
+PAGAMENTOS:
+Hoje em AMBIENTE DE SIMULAÇÃO (nenhum dinheiro real). Veja PAGAMENTOS.md.
