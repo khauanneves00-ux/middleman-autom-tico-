@@ -11,7 +11,7 @@ import logging
 import html
 import io
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from urllib.parse import urlparse
@@ -120,6 +120,19 @@ def init_database():
             )
         """)
         conn.execute("INSERT OR IGNORE INTO ticket_sequence (id, value) VALUES (1, 0)")
+        # Histórico de tickets encerrados, usado pela Análise.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ticket_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                ticket_code TEXT,
+                opened_by INTEGER NOT NULL,
+                closed_by INTEGER,
+                confirmed INTEGER NOT NULL DEFAULT 0,
+                amount TEXT,
+                closed_at TEXT NOT NULL
+            )
+        """)
         # Migração segura para bancos criados por versões anteriores.
         config_columns = [row[1] for row in conn.execute("PRAGMA table_info(guild_config)").fetchall()]
         if "public_log_channel_id" not in config_columns:
@@ -239,6 +252,62 @@ def remove_ticket(channel_id: int):
 def get_ticket(channel_id: int):
     with db_connect() as conn:
         return conn.execute("SELECT * FROM open_tickets WHERE channel_id = ?", (channel_id,)).fetchone()
+
+def parse_history_amount(value):
+    """Converte o valor digitado na negociação em número, ou None se não for um valor."""
+    match = re.fullmatch(r"R\$\s*(\d[\d.]*,\d{2})", format_brl_display(value))
+    return parse_money_decimal(match.group(1)) if match else None
+
+
+def record_ticket_history(guild_id: int, record, data, closed_by=None):
+    """Guarda o resultado do ticket. closed_by só é informado quando foi um middleman."""
+    try:
+        data = data or {}
+        confirmed = data.get("stage") == "confirmed"
+        amount = parse_history_amount(data.get("amount")) if confirmed else None
+        with db_connect() as conn:
+            conn.execute(
+                "INSERT INTO ticket_history (guild_id, ticket_code, opened_by, closed_by, confirmed, amount, closed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, record["ticket_code"], record["user_id"], closed_by, int(confirmed),
+                 str(amount) if amount is not None else None, datetime.now(timezone.utc).isoformat())
+            )
+    except Exception:
+        # A estatística nunca pode impedir o fechamento do ticket.
+        log.exception("Não foi possível registrar o ticket no histórico.")
+
+
+BRASILIA = timezone(timedelta(hours=-3))
+
+
+def ticket_statistics(guild_id: int):
+    with db_connect() as conn:
+        opened = conn.execute("SELECT COUNT(*) FROM open_tickets WHERE guild_id = ?", (guild_id,)).fetchone()[0]
+        rows = conn.execute("SELECT * FROM ticket_history WHERE guild_id = ?", (guild_id,)).fetchall()
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(BRASILIA).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def summary(since=None):
+        selected = [r for r in rows if since is None or datetime.fromisoformat(r["closed_at"]) >= since]
+        return {
+            "closed": len(selected),
+            "done": sum(r["confirmed"] for r in selected),
+            "value": sum((Decimal(r["amount"]) for r in selected if r["amount"]), Decimal("0")),
+        }
+
+    middlemen = {}
+    for row in rows:
+        if row["closed_by"]:
+            middlemen[row["closed_by"]] = middlemen.get(row["closed_by"], 0) + 1
+    return {
+        "open": opened,
+        "all": summary(),
+        "today": summary(today),
+        "week": summary(now - timedelta(days=7)),
+        "month": summary(now - timedelta(days=30)),
+        "middlemen": sorted(middlemen.items(), key=lambda item: -item[1])[:5],
+    }
+
 
 # ============================================================
 # BOT E PERMISSÕES
@@ -456,12 +525,19 @@ PANEL_SECTIONS = {
 }
 
 PANEL_PAGES = {
-    "tickets": "Tickets",
-    "roles": "Cargos",
-    "logs": "Logs",
-    "fees": "Taxas",
-    "look": "Aparência",
-    "publish": "Publicação"
+    "ticket": "Ticket",
+    "look": "Personalização",
+    "stats": "Análise",
+    "settings": "Configurações"
+}
+
+# Subpágina -> (título, página anterior)
+PANEL_SUBPAGES = {
+    "access": ("Categoria e equipe", "ticket"),
+    "logs": ("Logs dos tickets", "ticket"),
+    "admins": ("Administradores", "settings"),
+    "fees": ("Valores e taxas", "settings"),
+    "publish": ("Publicação", "settings")
 }
 
 
@@ -504,9 +580,10 @@ class AdminPanel(discord.ui.LayoutView):
         if page == "home":
             items = self.build_home(cfg)
         else:
-            items = [discord.ui.TextDisplay(f"## {PANEL_PAGES[page]}"), discord.ui.Separator()]
+            title, parent = PANEL_SUBPAGES.get(page, (PANEL_PAGES.get(page), "home"))
+            items = [discord.ui.TextDisplay(f"## {title}"), discord.ui.Separator()]
             items += getattr(self, f"build_{page}")(cfg)
-            items += [discord.ui.Separator(), discord.ui.ActionRow(PanelButton("Voltar", self.go("home")))]
+            items += [discord.ui.Separator(), discord.ui.ActionRow(PanelButton("Voltar", self.go(parent)))]
         if notice:
             items.append(discord.ui.TextDisplay(f"-# {notice}"))
         self.add_item(discord.ui.Container(*items, accent_color=ACCENT_COLOR))
@@ -526,32 +603,87 @@ class AdminPanel(discord.ui.LayoutView):
         return handler
 
     # ---------- Páginas ----------
+    def nav(self, *keys):
+        return discord.ui.ActionRow(*(PanelButton(PANEL_SUBPAGES[key][0], self.go(key)) for key in keys))
+
     def build_home(self, cfg):
         guild = self.guild
-        category = configured_channel(guild, cfg["ticket_category_id"])
-        panel = configured_channel(guild, cfg["panel_channel_id"])
-        private_logs = configured_channel(guild, cfg["log_channel_id"])
-        public_logs = configured_channel(guild, cfg["public_log_channel_id"])
-        staff = configured_roles(guild, cfg["staff_role_ids"])
-        rules = get_middleman_fee_rules(guild.id)
-        texts = sum(1 for key in ("terms", "rules", "fees") if (cfg[PANEL_SECTIONS[key][1]] or "").strip())
-        mark = lambda ok: "" if ok else " (pendente)"
-        status = "\n".join([
-            f"Tickets: limite {cfg['ticket_limit']}, inatividade {cfg['middleman_inactivity_minutes']} min{mark(category)}",
-            f"Cargos: {len(staff)} de atendimento{mark(staff)}",
-            f"Logs: privada {private_logs.mention if private_logs else 'não definida'}, pública {public_logs.mention if public_logs else 'não definida'}{mark(private_logs)}",
-            f"Taxas: {len(rules)} faixa(s){mark(rules)}",
-            f"Aparência: {texts} de 3 textos{mark(texts == 3)}",
-            f"Publicação: {panel.mention if panel else 'sem canal'}{mark(panel)}",
-        ])
-        buttons = [PanelButton(name, self.go(key)) for key, name in PANEL_PAGES.items()]
+        missing = [name for name, ok in (
+            ("categoria", configured_channel(guild, cfg["ticket_category_id"])),
+            ("equipe", configured_roles(guild, cfg["staff_role_ids"])),
+            ("log privada", configured_channel(guild, cfg["log_channel_id"])),
+            ("canal do painel", configured_channel(guild, cfg["panel_channel_id"])),
+            ("taxas", get_middleman_fee_rules(guild.id)),
+        ) if not ok]
         return [
-            discord.ui.TextDisplay("## Configurações"),
+            discord.ui.TextDisplay("## Painel"),
             discord.ui.Separator(),
-            discord.ui.TextDisplay(status),
+            discord.ui.TextDisplay(f"Pendente: {', '.join(missing)}." if missing else "Tudo configurado."),
+            discord.ui.ActionRow(*(PanelButton(name, self.go(key)) for key, name in PANEL_PAGES.items())),
+        ]
+
+    def build_ticket(self, cfg):
+        category = configured_channel(self.guild, cfg["ticket_category_id"])
+        staff = configured_roles(self.guild, cfg["staff_role_ids"])
+        private = configured_channel(self.guild, cfg["log_channel_id"])
+        public = configured_channel(self.guild, cfg["public_log_channel_id"])
+
+        async def limit(interaction):
+            await interaction.response.send_modal(TicketLimitModal(self))
+
+        async def inactivity(interaction):
+            await interaction.response.send_modal(MiddlemanInactivityModal(self))
+
+        return [
+            discord.ui.TextDisplay(
+                f"Categoria: {category.name if category else 'não definida'}\n"
+                f"Equipe: {', '.join(r.mention for r in staff) if staff else 'não definida'}\n"
+                f"Log privada: {private.mention if private else 'não definida'}\n"
+                f"Log pública: {public.mention if public else 'não definida'}\n"
+                f"Limite por usuário: {cfg['ticket_limit']}\n"
+                f"Fechamento por inatividade: {cfg['middleman_inactivity_minutes']} min"
+            ),
+            self.nav("access", "logs"),
+            discord.ui.ActionRow(PanelButton("Limite", limit), PanelButton("Inatividade", inactivity)),
+        ]
+
+    def build_settings(self, cfg):
+        admins = configured_roles(self.guild, cfg["admin_role_ids"])
+        channel = configured_channel(self.guild, cfg["panel_channel_id"])
+        return [
+            discord.ui.TextDisplay(
+                f"Administradores: {', '.join(r.mention for r in admins) if admins else 'só os do servidor'}\n"
+                f"Taxas: {len(get_middleman_fee_rules(self.guild.id))} faixa(s)\n"
+                f"Canal do painel: {channel.mention if channel else 'não definido'}"
+            ),
+            self.nav("admins", "fees", "publish"),
+        ]
+
+    def build_stats(self, cfg):
+        stats = ticket_statistics(self.guild.id)
+
+        def line(label, data):
+            return f"{label}: {data['closed']} encerrados, {data['done']} atendimentos, R$ {money_text(data['value'])}"
+
+        ranking = "\n".join(f"<@{uid}>: {total}" for uid, total in stats["middlemen"]) or "Sem dados"
+
+        async def refresh(interaction):
+            await self.show(interaction)
+
+        return [
+            discord.ui.TextDisplay(
+                f"Total de tickets: {stats['open'] + stats['all']['closed']}\n"
+                f"Abertos: {stats['open']}\n"
+                f"Encerrados: {stats['all']['closed']}\n"
+                f"Atendimentos realizados: {stats['all']['done']}\n"
+                f"Valor movimentado: R$ {money_text(stats['all']['value'])}"
+            ),
             discord.ui.Separator(),
-            discord.ui.ActionRow(*buttons[:3]),
-            discord.ui.ActionRow(*buttons[3:]),
+            discord.ui.TextDisplay("\n".join([line("Hoje", stats["today"]), line("7 dias", stats["week"]), line("30 dias", stats["month"])])),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(f"### Tickets finalizados por middleman\n{ranking}"),
+            discord.ui.TextDisplay("-# Atendimento realizado é o confirmado pelos dois participantes."),
+            discord.ui.ActionRow(PanelButton("Atualizar", refresh)),
         ]
 
     def channel_picker(self, field, placeholder, channel_type, success):
@@ -591,34 +723,21 @@ class AdminPanel(discord.ui.LayoutView):
         select.callback = selected
         return discord.ui.ActionRow(select)
 
-    def build_tickets(self, cfg):
+    def build_access(self, cfg):
         category = configured_channel(self.guild, cfg["ticket_category_id"])
-
-        async def limit(interaction):
-            await interaction.response.send_modal(TicketLimitModal(self))
-
-        async def inactivity(interaction):
-            await interaction.response.send_modal(MiddlemanInactivityModal(self))
-
+        staff = ", ".join(r.mention for r in configured_roles(self.guild, cfg["staff_role_ids"]))
         return [
             discord.ui.TextDisplay(f"Categoria: {category.name if category else 'Não configurada'}\n-# Onde os tickets são criados."),
             self.channel_picker("ticket_category_id", "Escolher categoria", discord.ChannelType.category, "Categoria"),
             discord.ui.Separator(),
-            discord.ui.TextDisplay(
-                f"Limite por usuário: {cfg['ticket_limit']}\n-# Tickets abertos ao mesmo tempo.\n"
-                f"Inatividade: {cfg['middleman_inactivity_minutes']} min\n-# Fecha tickets parados antes das confirmações."
-            ),
-            discord.ui.ActionRow(PanelButton("Limite", limit), PanelButton("Inatividade", inactivity)),
+            discord.ui.TextDisplay(f"Equipe de atendimento: {staff or 'Nenhum'}\n-# Middlemans. Veem e finalizam os tickets."),
+            self.role_picker("staff_role_ids", "Escolher equipe", "Cargos da equipe"),
         ]
 
-    def build_roles(self, cfg):
-        staff = ", ".join(r.mention for r in configured_roles(self.guild, cfg["staff_role_ids"]))
+    def build_admins(self, cfg):
         admins = ", ".join(r.mention for r in configured_roles(self.guild, cfg["admin_role_ids"]))
         return [
-            discord.ui.TextDisplay(f"Atendentes: {staff or 'Nenhum'}\n-# Veem e finalizam os tickets."),
-            self.role_picker("staff_role_ids", "Escolher atendentes", "Cargos atendentes"),
-            discord.ui.Separator(),
-            discord.ui.TextDisplay(f"Administradores: {admins or 'Nenhum'}\n-# Acessam este painel."),
+            discord.ui.TextDisplay(f"Administradores: {admins or 'Nenhum'}\n-# Acessam o painel e os tickets."),
             self.role_picker("admin_role_ids", "Escolher administradores", "Cargos administradores"),
         ]
 
@@ -943,6 +1062,7 @@ async def auto_close_inactive_ticket(channel, data):
         )
     except discord.HTTPException:
         pass
+    record_ticket_history(guild.id, record, data)
     remove_ticket(channel.id)
     negotiations.pop(channel.id, None)
     try:
@@ -2104,6 +2224,9 @@ async def close_ticket(interaction: discord.Interaction):
             log.info("Não foi possível enviar recibo por DM ao usuário %s.", uid)
 
     await interaction.followup.send("Atendimento finalizado. Transcript arquivado na log privada e recibos enviados quando as DMs permitem.", ephemeral=True)
+    # Segundo clique durante o fechamento não conta o ticket duas vezes.
+    if get_ticket(channel.id):
+        record_ticket_history(interaction.guild.id, record, data, interaction.user.id if is_staff else None)
     remove_ticket(channel.id)
     closed_data = negotiations.pop(channel.id, None)
     if closed_data and closed_data.get("inactivity_task"):
@@ -2137,20 +2260,9 @@ async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, ti
 # ============================================================
 # COMANDOS E EVENTOS
 # ============================================================
-@bot.tree.command(name="configurar_tickets", description="Abre a central de configurações do bot.")
+@bot.tree.command(name="painel", description="Abre o painel de gerenciamento do Middleman.")
 @app_commands.guild_only()
-async def configurar_tickets(interaction: discord.Interaction):
-    cfg = get_config(interaction.guild.id)
-    if not isinstance(interaction.user, discord.Member) or not is_admin_member(interaction.user, cfg):
-        return await interaction.response.send_message("Somente administradores autorizados podem usar este comando.", ephemeral=True)
-    await interaction.response.send_message(view=AdminPanel(interaction.guild), ephemeral=True)
-
-
-
-
-@bot.tree.command(name="configurar_middleman", description="Abre a central de configurações do bot.")
-@app_commands.guild_only()
-async def configurar_middleman(interaction: discord.Interaction):
+async def painel(interaction: discord.Interaction):
     cfg = get_config(interaction.guild.id)
     if not isinstance(interaction.user, discord.Member) or not is_admin_member(interaction.user, cfg):
         return await interaction.response.send_message("Somente administradores autorizados podem usar este comando.", ephemeral=True)
