@@ -432,12 +432,18 @@ class PublicTicketPanel(discord.ui.LayoutView):
             ))
         else:
             items.append(md(description or " "))
-        for label, custom_id, text in (
-            ("Termos", "middleman:terms", "Consulte os termos do serviço antes de solicitar um Middleman."),
-            ("Regras", "middleman:rules", "Conheça as regras que valem durante toda a negociação."),
-            ("Taxas", "middleman:fees", "Veja quanto é cobrado pela intermediação."),
-        ):
-            items += [discord.ui.Separator(), md(text), discord.ui.ActionRow(PublicInfoButton(label, custom_id))]
+        items += [
+            discord.ui.Separator(),
+            md("• **Termos:** Consulte os termos do serviço antes de solicitar um Middleman.\n"
+               "• **Regras:** Conheça as regras que valem durante toda a negociação.\n"
+               "• **Taxas:** Veja quanto é cobrado pela intermediação."),
+            discord.ui.Separator(),
+            discord.ui.ActionRow(
+                PublicInfoButton("Termos", "middleman:terms"),
+                PublicInfoButton("Regras", "middleman:rules"),
+                PublicInfoButton("Taxas", "middleman:fees")
+            )
+        ]
         self.add_item(box(*items))
 
 
