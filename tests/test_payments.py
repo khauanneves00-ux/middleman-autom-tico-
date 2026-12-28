@@ -231,30 +231,46 @@ class DiscordAndBot(Base):
             item.delete = mock.AsyncMock(side_effect=lambda: deleted.append(number))
             return item
 
-        summary = message(1)
+        summary, original = message(1), message(2)
         data["summary_message"] = summary
-        data["stage_messages"] = {1: summary}
-        self.sent.side_effect = [message(n) for n in (3, 4)]
-        with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "CONFIRMATION_PAUSE", 0), \
+        data["stage_messages"] = {1: summary, 2: original}
+        data["workflow_message"] = original
+        self.sent.side_effect = [message(4)]
+        with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
                 mock.patch.object(main, "mark_ticket_activity"), mock.patch.object(main, "send_log", mock.AsyncMock()), \
                 mock.patch.object(main, "get_ticket", return_value={"guild_id": GUILD}):
-            button = main.WorkflowActionButton(CHANNEL, "confirm_attendance", "Confirmar")
-            first = self.interaction(BUYER)
-            first.message = message(2)
-            await button.callback(first)
+            confirm = main.WorkflowActionButton(CHANNEL, "confirm_attendance", "Confirmar")
+            cancel = main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar")
+
+            async def click(button, user):
+                interaction = self.interaction(user)
+                interaction.message = original
+                await button.callback(interaction)
+                interaction.response.edit_message.assert_not_called()
+                call = interaction.response.send_message.call_args
+                return rendered(call.kwargs["view"]) if "view" in call.kwargs else call.args[0]
+
+            self.assertIn(f"O usuário <@{BUYER}> confirmou a solicitação de atendimento de Middleman.",
+                          await click(confirm, BUYER))
             self.assertIsNone(self.service.current(CHANNEL))
-            self.assertIn(f"<@{BUYER}> confirmou a solicitação de atendimento de MM.",
-                          rendered(first.response.edit_message.call_args.kwargs["view"]))
-            prompt = rendered(self.sent.call_args.kwargs["view"])
-            self.assertIn("Confirmação da Solicitação", prompt)
-            self.assertNotIn("Taxa", prompt)
-            second = self.interaction(SELLER)
-            second.message = message(3)
-            await button.callback(second)
-            self.assertIn(f"<@{SELLER}> confirmou", rendered(second.response.edit_message.call_args.kwargs["view"]))
+            self.assertEqual(await click(confirm, BUYER), "Sua confirmação já foi registrada.")
+            self.assertEqual(await click(cancel, BUYER), "Sua confirmação já foi registrada.")
+            self.assertIn("Solicitação Confirmada", await click(confirm, SELLER))
+            self.assertEqual(await click(cancel, SELLER), "A negociação já foi confirmada.")
         row = self.service.current(CHANNEL)
         self.assertEqual((row["status"], row["price_cents"], row["message_id"]), ("pending", 3500, 4))
-        self.assertEqual(sorted(deleted), [1, 2, 3])
+        self.assertEqual(deleted, [1])  # só o resumo; a confirmação original fica
+
+    async def test_cancel_answers_separately(self):
+        data = {"payer": BUYER, "receiver": SELLER, "stage": "review"}
+        interaction = self.interaction(SELLER)
+        interaction.message = SimpleNamespace(id=2)
+        with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "mark_ticket_activity"):
+            await main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar").callback(interaction)
+        interaction.response.edit_message.assert_not_called()
+        self.assertIn(f"O usuário <@{SELLER}> cancelou a solicitação de atendimento de Middleman.",
+                      rendered(interaction.response.send_message.call_args.kwargs["view"]))
+        self.assertEqual(data["stage"], "cancelled")
 
     async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())

@@ -22,12 +22,12 @@ from .simulado import SimulatedGateway
 log = logging.getLogger("pagamentos")
 
 SIM = "AMBIENTE DE SIMULAÇÃO"
-PURPLE, GREEN, RED, AMBER = 0x9D00FF, 0x2ECC71, 0xE74C3C, 0xF1C40F
+PURPLE, RED = 0x9D00FF, 0xE74C3C
 STATUS = {
-    "pending": ("Aguardando pagamento", AMBER),
-    "paid": ("Aprovado", GREEN),
-    "delivered": ("Entregue, aguardando o comprador", GREEN),
-    "released": ("Concluída", GREEN),
+    "pending": ("Aguardando pagamento", PURPLE),
+    "paid": ("Aprovado", PURPLE),
+    "delivered": ("Entregue, aguardando o comprador", PURPLE),
+    "released": ("Concluída", PURPLE),
     "disputed": ("Em disputa", RED),
     "refunded": ("Reembolsado", RED),
     "cancelled": ("Cancelada", RED),
@@ -167,7 +167,7 @@ def charge_view(row):
     """Mensagem original do pagamento; é editada conforme o estado muda."""
     ref = row["ticket_code"]
     if row["status"] in ("paid", "delivered", "released"):
-        return notice("Pagamento Aprovado", "Pagamento confirmado. O comprador já pode receber o produto.", GREEN, ref)
+        return notice("Pagamento Aprovado", "Pagamento confirmado. O comprador já pode receber o produto.", PURPLE, ref)
     label, colour = STATUS[row["status"]]
     items = [text(
         f"## Pagamento\n**Produto:** {safe(row['product'])[:900]}\n**Valor:** {brl(row['price_cents'])}\n"
@@ -179,7 +179,7 @@ def charge_view(row):
 
 
 def delivery_view(row):
-    return notice("Confirmação de Entrega", "O comprador deve confirmar o recebimento do produto.", GREEN,
+    return notice("Confirmação de Entrega", "O comprador deve confirmar o recebimento do produto.", PURPLE,
                   row["ticket_code"], buttons=[PayButton("confirm", row["id"]), PayButton("deliver", row["id"]),
                                                PayButton("dispute", row["id"])])
 
@@ -190,7 +190,7 @@ def flow_view(row, phase):
         return delivery_view(row)
     if phase == "released":
         return notice("Negociação Concluída", f"{release_reason(row)} O saldo está disponível para o vendedor.",
-                      GREEN, row["ticket_code"])
+                      PURPLE, row["ticket_code"])
     if phase == "disputed":
         return notice("Em Disputa", "O saldo fica bloqueado até a decisão da equipe.", RED, row["ticket_code"])
     return notice("Negociação Reembolsada", "O valor não será repassado ao vendedor.", RED, row["ticket_code"])
@@ -326,7 +326,7 @@ async def sync(tx_id):
             service.db.run("UPDATE transactions SET announced=? WHERE id=?", phase, tx_id)
             if phase == "released" and announced != "released":
                 await send_dm(row["seller_id"], notice(
-                    "Negociação Concluída", f"{brl(row['seller_cents'])} disponível na sua carteira.", GREEN,
+                    "Negociação Concluída", f"{brl(row['seller_cents'])} disponível na sua carteira.", PURPLE,
                     row["ticket_code"]))
         except discord.HTTPException:
             log.exception("Não foi possível atualizar o ticket da transação %s.", tx_id)
@@ -480,7 +480,7 @@ def withdrawal_request(amount_cents, status, **kwargs):
 
 
 def withdrawal_notice(row):
-    return notice("Saque Concluído", "Seu saque foi processado com sucesso.", GREEN, f"Saque #{row['id']}")
+    return notice("Saque Concluído", "Seu saque foi processado com sucesso.", PURPLE, f"Saque #{row['id']}")
 
 
 # ============================================================
