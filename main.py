@@ -1398,7 +1398,7 @@ def summary_layout(channel_id, include_actions=False):
     base = parse_money_decimal(d["amount"])
     total_due = (base + fee_decimal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if payments.enabled(guild_id):
-        charge = payments.summary_lines(guild_id, int(base * 100), int(fee_decimal * 100))
+        charge = payments.summary_lines(int(base * 100), int(fee_decimal * 100))
     else:
         charge = (f"* **Taxa Do Middleman:** {fee_label}\n"
                   f"* **Total Da Cobrança (Valor + Taxa):** R$ {money_text(total_due)}")
@@ -2224,7 +2224,7 @@ async def close_ticket(interaction: discord.Interaction):
 
     if payments.blocks_close(channel.id):
         return await interaction.response.send_message(
-            "Há um pagamento reservado neste ticket. Ele só pode ser finalizado depois que o comprador confirmar "
+            "AMBIENTE DE SIMULAÇÃO: há um pagamento reservado neste ticket. Ele só pode ser finalizado depois que o comprador confirmar "
             "o recebimento ou a equipe resolver a disputa.", ephemeral=True)
 
     ticket_code = record["ticket_code"] or f"MM-LEGADO-{channel.id}"
