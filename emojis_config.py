@@ -18,6 +18,10 @@ TITULOS = {
     "confirmado": "pp_confirmar",
     "cancelado": "pp_cancelar",
     "pagamento": None,
+    "negociacao": "pp_conferir",
+    "sucesso": None,
+    "protocolos": None,
+    "andamento": None,
 }
 
 BOTOES = {
@@ -30,4 +34,7 @@ BOTOES = {
     "qr": "ic_imagem",
     "copiar_pix": "pp_confirmar",
     "verificar_pagamento": "pp_conferir",
+    "liberar": "pp_confirmar",
+    "disputa": "pp_cancelar",
+    "suporte": "pp_participante",
 }

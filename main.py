@@ -1248,15 +1248,12 @@ def add_participant_view(ticket_code=None):
 
 def role_layout(channel_id):
     data = negotiations[channel_id]
-    buyer = f"<@{data['payer']}>" if data["payer"] else "Não selecionado"
-    seller = f"<@{data['receiver']}>" if data["receiver"] else "Não selecionado"
+    buyer = f" <@{data['payer']}>" if data["payer"] else ""
+    seller = f" <@{data['receiver']}>" if data["receiver"] else ""
     return layout(
-        md(f"## {premium.title_text('funcao')}Escolha Sua Função\n"
-           "Identifique sua participação nesta negociação selecionando uma das opções abaixo.\n\n"
-           "O **comprador** será responsável pelo pagamento, enquanto o **vendedor** ficará responsável "
-           "pela entrega do item negociado."),
-        discord.ui.Separator(),
-        md(f"**Comprador:** {buyer}\n**Vendedor:** {seller}"),
+        md(f"## {premium.title_text('funcao')}Defina Suas Funções\n"
+           "Selecione a função que corresponde à sua participação nesta negociação de Middleman:\n\n"
+           f"* Vendedor:{seller}\n* Comprador:{buyer}"),
         discord.ui.ActionRow(
             MiddlemanRoleButton(channel_id, "payer", "Sou o Comprador"),
             MiddlemanRoleButton(channel_id, "receiver", "Sou o Vendedor")
@@ -1266,11 +1263,13 @@ def role_layout(channel_id):
 
 def transaction_details_layout(channel_id):
     data = negotiations[channel_id]
-    item = data["item"] or "—"
-    amount = data["amount"] or "—"
+    item = f" {safe_text(data['item'])}" if data["item"] else ""
+    amount = f" {format_brl_display(data['amount'])}" if data["amount"] else ""
     return layout(
-        md(f"## {em('pp_conferir')}Negociação\n**Item:** {discord.utils.escape_markdown(item)}\n"
-           f"**Valor:** {discord.utils.escape_markdown(format_brl_display(amount))}"),
+        md(f"## {premium.title_text('negociacao')}Informações da Negociação\n"
+           "Informe os dados referentes à negociação para que o atendimento de Middleman possa prosseguir "
+           "corretamente:\n\n"
+           f"* Item:{item}\n* Valor:{amount}"),
         timeout=3600
     )
 
@@ -1278,14 +1277,8 @@ def transaction_details_layout(channel_id):
 def item_prompt_layout(channel_id):
     data = negotiations[channel_id]
     return layout(
-        md(f"## {premium.title_text('item')}Informações do Item\n"
-           "Informe abaixo qual item está sendo negociado.\n\n"
-           "**Envie uma mensagem diretamente neste chat** descrevendo o produto que você está vendendo. "
-           "O Moon Middleman identificará automaticamente a informação enviada e apresentará uma "
-           "confirmação antes de continuar."),
-        discord.ui.Separator(),
-        md("Certifique-se de informar corretamente o **nome do item** para evitar divergências "
-           "durante a negociação."),
+        md(f"## {premium.title_text('item')}Item\n"
+           "Informe o item que será negociado diretamente no chat do ticket."),
         timeout=3600, mention=f"<@{data['receiver']}>"
     )
 
@@ -1293,13 +1286,8 @@ def item_prompt_layout(channel_id):
 def amount_prompt_layout(channel_id):
     data = negotiations[channel_id]
     return layout(
-        md(f"## {premium.title_text('valor')}Valor da Negociação\n"
-           "Informe o valor total da negociação.\n\n"
-           "**Envie uma mensagem diretamente neste chat** contendo o valor combinado entre o comprador "
-           "e o vendedor. O Moon Middleman identificará automaticamente o valor informado e apresentará "
-           "uma confirmação para você verificar antes de continuar."),
-        discord.ui.Separator(),
-        md("Informe o valor corretamente, considerando o **preço acordado** entre os participantes."),
+        md(f"## {premium.title_text('valor')}Valor\n"
+           "Informe o valor que será ofertado diretamente no chat do ticket."),
         timeout=3600, mention=f"<@{data['payer']}>"
     )
 
@@ -1440,29 +1428,21 @@ def summary_layout(channel_id):
     fee_text = f"R$ {money_text(fee_decimal)}" if fee_label.startswith("R$") else fee_label
     simulation = f"\n-# {payments.SIM}" if payments.enabled(guild_id) else ""
     return layout(
-        md(f"## {premium.title_text('resumo')}Resumo da Negociação\n"
-           "Confira abaixo os dados informados para esta negociação. Verifique se todas as informações "
-           "estão corretas antes de confirmar a solicitação de atendimento."),
-        discord.ui.Separator(),
-        md(f"**Comprador:** <@{d['payer']}>\n"
-           f"**Vendedor:** <@{d['receiver']}>\n"
-           f"**Produto:** {safe_text(d['item'])}"),
-        discord.ui.Separator(),
-        md(f"**Valor da negociação:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}\n"
-           f"**Taxa do Middleman:** {fee_text}\n"
-           f"### Total: R$ {money_text(total_due)}{simulation}")
+        md(f"## {premium.title_text('resumo')}Informações Do Atendimento\n"
+           "Participantes:\n\n"
+           f"* Vendedor: <@{d['receiver']}>\n* Comprador: <@{d['payer']}>\n\n"
+           "Informações:\n\n"
+           f"* Item: {safe_text(d['item'])}\n"
+           f"* Valor: {discord.utils.escape_markdown(format_brl_display(d['amount']))}\n\n"
+           "Middleman:\n\n"
+           f"* Taxa do MM: {fee_text}\n* Valor Total: R$ {money_text(total_due)}{simulation}")
     )
 
 
 def confirmation_layout(channel_id):
     return layout(
-        md(f"## {premium.title_text('confirmacao')}Confirmação da Solicitação\n"
-           "**A negociação foi registrada!**\n\n"
-           "Antes de iniciar o atendimento, confirme se os participantes e as informações apresentados "
-           "no resumo estão corretos."),
-        discord.ui.Separator(),
-        md("**Atenção:** ao confirmar, você demonstra que está de acordo com os dados informados para "
-           "esta solicitação de Middleman."),
+        md(f"## {premium.title_text('confirmacao')}Confirmação do Middleman\n"
+           "Para prosseguir com o atendimento, ambas as partes deverão confirmar a solicitação de Middleman."),
         discord.ui.ActionRow(
             WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar Solicitação"),
             WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar Solicitação")
@@ -1471,20 +1451,13 @@ def confirmation_layout(channel_id):
     )
 
 
-def confirmation_response_layout(user_id, cancelled=False, complete=False):
+def confirmation_response_layout(user_id, cancelled=False):
     """Resposta separada: a mensagem de confirmação original nunca é editada."""
-    colour = ACCENT_COLOR
     if cancelled:
-        title = f"{premium.title_text('cancelado')}Solicitação Cancelada"
-        body = (f"O participante <@{user_id}> cancelou a solicitação de atendimento.\n\n"
-                "**A solicitação não será continuada.**")
-        colour = 0xFF0000
-    else:
-        title = f"{premium.title_text('confirmado')}Solicitação Confirmada"
-        body = f"O participante <@{user_id}> confirmou a solicitação de atendimento.\n\n" + (
-            "**Os dois participantes confirmaram.** A negociação seguirá para a próxima etapa." if complete
-            else "Aguardando a confirmação do outro participante para dar continuidade à negociação.")
-    return layout(md(f"## {title}\n{body}"), colour=colour)
+        return layout(md(f"## {premium.title_text('cancelado')}Solicitação Cancelada\n"
+                         f"<@{user_id}> cancelou a solicitação do Middleman."), colour=0xFF0000)
+    return layout(md(f"## {premium.title_text('confirmado')}Solicitação Confirmada\n"
+                     f"<@{user_id}> confirmou com sucesso a solicitação do Middleman."))
 
 
 def keep_confirmation_message(data, message):
@@ -1925,7 +1898,7 @@ class WorkflowActionButton(discord.ui.Button):
                     data["stage"] = "confirmed"
                     keep_confirmation_message(data, interaction.message)
                 await interaction.response.send_message(
-                    view=confirmation_response_layout(interaction.user.id, complete=all_confirmed))
+                    view=confirmation_response_layout(interaction.user.id))
                 if all_confirmed:
                     cfg = get_config(interaction.guild.id)
                     await send_log(

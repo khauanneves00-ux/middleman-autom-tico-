@@ -250,7 +250,7 @@ class DiscordAndBot(Base):
                 call = interaction.response.send_message.call_args
                 return rendered(call.kwargs["view"]) if "view" in call.kwargs else call.args[0]
 
-            self.assertIn(f"O participante <@{BUYER}> confirmou a solicitação de atendimento.",
+            self.assertIn(f"<@{BUYER}> confirmou com sucesso a solicitação do Middleman.",
                           await click(confirm, BUYER))
             self.assertIsNone(self.service.current(CHANNEL))
             self.assertEqual(await click(confirm, BUYER), "Sua confirmação já foi registrada.")
@@ -268,20 +268,20 @@ class DiscordAndBot(Base):
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "mark_ticket_activity"):
             await main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar").callback(interaction)
         interaction.response.edit_message.assert_not_called()
-        self.assertIn(f"O participante <@{SELLER}> cancelou a solicitação de atendimento.",
+        self.assertIn(f"<@{SELLER}> cancelou a solicitação do Middleman.",
                       rendered(interaction.response.send_message.call_args.kwargs["view"]))
         self.assertEqual(data["stage"], "cancelled")
 
     async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())
         charge = rendered(ui.charge_view(row))
-        for part in ("## Pagamento da Negociação", "Taxa do Middleman", "QR Code", "Copiar PIX", "Verificar Pagamento", row["pix_code"]):
+        for part in ("## Pagamento do Middleman", "Status: Pendente", "QR Code", "Copiar PIX", "Verificar Pagamento"):
             self.assertIn(part, charge)
         for removed in ("Pagador", "Recebedor"):
             self.assertNotIn(removed, charge)
         approved = rendered(ui.charge_view(self.service.simulate_payment(row["id"], ADMIN, GUILD)))
-        self.assertEqual(approved.strip(), f"-# {ui.SIM} · MM-000001\n## Pagamento Aprovado\n"
-                                   "Pagamento confirmado. O comprador já pode receber o produto.")
+        self.assertIn("Status: Pago", approved)
+        self.assertNotIn("QR Code", approved)
         screens = [charge, approved, rendered(ui.delivery_view(row)), rendered(ui.wallet_view(SELLER)),
                    rendered(ui.withdrawal_request(100, "x"))]
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
@@ -292,7 +292,7 @@ class DiscordAndBot(Base):
 
     async def test_buttons(self):
         tx = self.negotiation()
-        for action, expected in (("copy", "PIX-SIMULACAO"), ("qr", "futura integração"), ("check", "Aguardando")):
+        for action, expected in (("copy", "PIX-SIMULACAO"), ("qr", "QR Code de teste"), ("check", "Pendente")):
             interaction = self.interaction(BUYER)
             await ui.handle_button(interaction, action, tx)
             self.assertIn(expected, self.answer(interaction))
@@ -300,6 +300,24 @@ class DiscordAndBot(Base):
             await ui.handle_button(self.interaction(OTHER), "copy", tx)
         with self.assertRaises(PaymentError):
             await ui.handle_button(self.interaction(BUYER, channel=999), "copy", tx)
+
+    async def test_support_and_dispute(self):
+        tx = self.negotiation()
+        await self.command(ui.simular_pagamento, str(tx))
+        ui._support_calls.clear()
+        cfg = {"admin_role_ids": "", "staff_role_ids": "77", "log_channel_id": None}
+        with mock.patch.dict(ui.core, {"get_config": lambda _guild: cfg, "is_admin_member": lambda *_: False,
+                                       "role_ids_to_list": main.role_ids_to_list}):
+            call = self.interaction(SELLER)
+            await ui.handle_button(call, "support", tx)
+            self.assertIn("<@&77>", rendered(call.response.send_message.call_args.kwargs["view"]))
+            for user, action in ((SELLER, "support"), (OTHER, "support"), (OTHER, "dispute"), (SELLER, "confirm")):
+                with self.assertRaises(PaymentError):
+                    await ui.handle_button(self.interaction(user), action, tx)
+            modal = ui.DisputeModal(tx)
+            modal.reason._value = "O item não foi entregue."
+            await modal.on_submit(self.interaction(BUYER))
+        self.assertEqual(self.service.tx(tx)["status"], "disputed")
 
     async def test_commands_require_admin(self):
         self.negotiation()
@@ -325,10 +343,12 @@ class DiscordAndBot(Base):
         self.assertEqual(self.wallet()["withdrawn_cents"], 3500)
         posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
         self.assertEqual(len(posted), 2)  # painel de pagamento e confirmação de entrega
-        self.assertIn("O comprador deve confirmar o recebimento do produto.", posted[1])
+        for title in ("Pagamento Efetuado com Sucesso", "Protocolos de Segurança", "Atendimento em Andamento",
+                      "Liberar Dinheiro", "Abrir Disputa", "Solicitar Suporte"):
+            self.assertIn(title, posted[1])
         final = rendered(self.edit.call_args.kwargs["view"])
         self.assertIn("Negociação Concluída\nO recebimento foi confirmado. O saldo está disponível", final)
-        self.assertNotIn("Confirmar Recebimento", final)
+        self.assertNotIn("Liberar Dinheiro", final)
 
     async def test_setup_needs_no_credentials_and_uses_separate_database(self):
         ui.service = None

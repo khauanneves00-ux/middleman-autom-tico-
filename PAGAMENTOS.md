@@ -7,7 +7,7 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 1. Abra um ticket, defina comprador, vendedor, produto e valor. Os dois confirmam.
 2. O painel **Pagamento** aparece com um PIX fictício (`PIX-SIMULACAO-...`).
 3. Um administrador usa `/simular_pagamento id:MM-000001`.
-4. O comprador clica em **Confirmar Recebimento**.
+4. O comprador clica em **Liberar Dinheiro**.
 5. O vendedor confere em `/carteira` e pede `/sacar`.
 6. Um administrador usa `/simular_saque id:<número da solicitação>`.
 
