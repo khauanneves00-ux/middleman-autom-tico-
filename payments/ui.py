@@ -12,6 +12,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
+import emojis_config
 import premium
 
 from .db import Database
@@ -105,13 +106,8 @@ async def on_channel_deleted(channel_id):
             await sync(row["transaction_id"])
 
 
-def summary_lines(price_cents, mm_fee_cents):
-    """Linhas de cobrança do resumo do ticket: a única taxa é a do Middleman."""
-    return f"**Taxa MM:** {brl(mm_fee_cents)}\n**Total:** {brl(price_cents + mm_fee_cents)}\n-# {SIM}"
-
-
 async def on_confirmed(channel, data):
-    """Chamado quando pagador e recebedor confirmam a negociação. True se o painel de pagamento saiu."""
+    """Chamado quando comprador e vendedor confirmam a negociação. True se o painel de pagamento saiu."""
     if not channel.guild or not enabled(channel.guild.id):
         return
     price = parse_cents(data["amount"])
@@ -169,12 +165,24 @@ def charge_view(row):
     if row["status"] in ("paid", "delivered", "released"):
         return notice("Pagamento Aprovado", "Pagamento confirmado. O comprador já pode receber o produto.", PURPLE, ref)
     label, colour = STATUS[row["status"]]
-    items = [text(
-        f"## Pagamento\n**Produto:** {safe(row['product'])[:900]}\n**Valor:** {brl(row['price_cents'])}\n"
-        f"**Taxa MM:** {brl(row['mm_fee_cents'])}\n**Total:** {brl(row['total_cents'])}\n**Status:** {label}")]
-    if row["status"] == "pending":
-        items += [text(f"```\n{row['pix_code']}\n```"), discord.ui.ActionRow(
-            PayButton("qr", row["id"]), PayButton("copy", row["id"]), PayButton("check", row["id"]))]
+    pending = row["status"] == "pending"
+    intro = ("\nA solicitação foi confirmada e os dados do pagamento estão disponíveis abaixo.\n\n"
+             "Confira as informações da negociação e utilize as opções abaixo para visualizar ou copiar "
+             "os dados de pagamento." if pending else "")
+    items = [
+        text(f"## {premium.title_text('pagamento')}Pagamento da Negociação{intro}"),
+        discord.ui.Separator(),
+        text(f"**Produto:** {safe(row['product'])[:900]}\n"
+             f"**Valor da negociação:** {brl(row['price_cents'])}\n"
+             f"**Taxa do Middleman:** {brl(row['mm_fee_cents'])}\n"
+             f"### Total a pagar: {brl(row['total_cents'])}\n"
+             f"**Status:** {label}"),
+    ]
+    if pending:
+        items += [discord.ui.Separator(),
+                  text(f"**PIX Copia e Cola (teste, não é um PIX real)**\n```\n{row['pix_code']}\n```"),
+                  discord.ui.ActionRow(
+                      PayButton("qr", row["id"]), PayButton("copy", row["id"]), PayButton("check", row["id"]))]
     return box(*items, colour=colour, ref=ref)
 
 
@@ -197,9 +205,9 @@ def flow_view(row, phase):
 
 
 BUTTONS = {  # ação -> (rótulo, estilo, emoji)
-    "qr": ("QR Code", discord.ButtonStyle.secondary, "ic_imagem"),
-    "copy": ("Copiar PIX", discord.ButtonStyle.primary, "pp_confirmar"),
-    "check": ("Verificar pagamento", discord.ButtonStyle.secondary, "pp_conferir"),
+    "qr": ("QR Code", discord.ButtonStyle.secondary, "qr"),
+    "copy": ("Copiar PIX", discord.ButtonStyle.primary, "copiar_pix"),
+    "check": ("Verificar Pagamento", discord.ButtonStyle.secondary, "verificar_pagamento"),
     "deliver": ("Entreguei", discord.ButtonStyle.secondary, "pp_ticket"),
     "confirm": ("Confirmar Recebimento", discord.ButtonStyle.success, "pp_confirmar"),
     "confirm_yes": ("Sim, recebi", discord.ButtonStyle.danger, "pp_confirmar"),
@@ -210,7 +218,7 @@ BUTTONS = {  # ação -> (rótulo, estilo, emoji)
 class PayButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mmpay:(?P<action>[a-z_]+):(?P<tx>[0-9]+)"):
     def __init__(self, action, tx_id):
         label, style, emoji = BUTTONS[action]
-        super().__init__(discord.ui.Button(label=label, style=style, emoji=icon(emoji),
+        super().__init__(discord.ui.Button(label=label, style=style, emoji=(premium.button_emoji(emoji) if emoji in emojis_config.BOTOES else icon(emoji)),
                                            custom_id=f"mmpay:{action}:{tx_id}"))
         self.action, self.tx_id = action, tx_id
 
@@ -684,8 +692,8 @@ async def consultar_transacao(interaction, reference):
                            str(row["id"]))
     disputes = service.db.all("SELECT * FROM disputes WHERE transaction_id=? ORDER BY id", row["id"])
     lines = [f"**{row['ticket_code']}, transação #{row['id']}**", f"* Status: {STATUS[row['status']][0]}",
-             f"* Produto: {safe(row['product'])[:300]}", f"* Pagador: <@{row['buyer_id']}>",
-             f"* Recebedor: <@{row['seller_id']}>", f"* Valor: {brl(row['price_cents'])}",
+             f"* Produto: {safe(row['product'])[:300]}", f"* Comprador: <@{row['buyer_id']}>",
+             f"* Vendedor: <@{row['seller_id']}>", f"* Valor: {brl(row['price_cents'])}",
              f"* Taxa do Middleman: {brl(row['mm_fee_cents'])}", f"* Total: {brl(row['total_cents'])}",
              f"* Ticket: <#{row['channel_id']}>", f"* Criada: {stamp(row['created_at'])}"]
     if row["paid_at"]:

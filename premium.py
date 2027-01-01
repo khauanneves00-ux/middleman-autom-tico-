@@ -6,6 +6,8 @@ apague o emoji no Developer Portal (ou use outro nome)."""
 import logging, os
 import discord
 
+import emojis_config
+
 # Coleção atual de ícones (assets/icones2/ic_*.png)
 NEW = tuple(f"ic_{n}" for n in ("tag", "megafone", "loja", "usuario", "grupo", "escudo", "engrenagem", "documento",
                                 "calendario", "relogio", "saco", "cartao", "imagem", "proibido", "play", "esquerda",
@@ -74,6 +76,22 @@ def icon_text(name):
 def new_text(name):
     emoji = EMOJIS.get(f"ic_{name}")
     return f"{emoji} " if emoji else ""
+
+def resolve(value):
+    """Nome de emoji do bot, "<:nome:id>" ou emoji comum -> emoji pronto para usar, ou None."""
+    if not value:
+        return None
+    if value.startswith("<") or not value.isascii():
+        return discord.PartialEmoji.from_str(value)
+    return EMOJIS.get(value)
+
+def title_text(key):
+    """Emoji (com espaço) do título configurado em emojis_config.TITULOS."""
+    emoji = resolve(emojis_config.TITULOS.get(key))
+    return f"{emoji} " if emoji else ""
+
+def button_emoji(key):
+    return resolve(emojis_config.BOTOES.get(key))
 
 async def load(client):
     try:

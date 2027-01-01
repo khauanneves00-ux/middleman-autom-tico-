@@ -250,7 +250,7 @@ class DiscordAndBot(Base):
                 call = interaction.response.send_message.call_args
                 return rendered(call.kwargs["view"]) if "view" in call.kwargs else call.args[0]
 
-            self.assertIn(f"O usuário <@{BUYER}> confirmou a solicitação de atendimento de Middleman.",
+            self.assertIn(f"O participante <@{BUYER}> confirmou a solicitação de atendimento.",
                           await click(confirm, BUYER))
             self.assertIsNone(self.service.current(CHANNEL))
             self.assertEqual(await click(confirm, BUYER), "Sua confirmação já foi registrada.")
@@ -268,14 +268,14 @@ class DiscordAndBot(Base):
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "mark_ticket_activity"):
             await main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar").callback(interaction)
         interaction.response.edit_message.assert_not_called()
-        self.assertIn(f"O usuário <@{SELLER}> cancelou a solicitação de atendimento de Middleman.",
+        self.assertIn(f"O participante <@{SELLER}> cancelou a solicitação de atendimento.",
                       rendered(interaction.response.send_message.call_args.kwargs["view"]))
         self.assertEqual(data["stage"], "cancelled")
 
     async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())
         charge = rendered(ui.charge_view(row))
-        for part in ("## Pagamento", "Taxa MM", "QR Code", "Copiar PIX", "Verificar pagamento", row["pix_code"]):
+        for part in ("## Pagamento da Negociação", "Taxa do Middleman", "QR Code", "Copiar PIX", "Verificar Pagamento", row["pix_code"]):
             self.assertIn(part, charge)
         for removed in ("Pagador", "Recebedor"):
             self.assertNotIn(removed, charge)
@@ -283,7 +283,7 @@ class DiscordAndBot(Base):
         self.assertEqual(approved.strip(), f"-# {ui.SIM} · MM-000001\n## Pagamento Aprovado\n"
                                    "Pagamento confirmado. O comprador já pode receber o produto.")
         screens = [charge, approved, rendered(ui.delivery_view(row)), rendered(ui.wallet_view(SELLER)),
-                   ui.summary_lines(3500, 200), rendered(ui.withdrawal_request(100, "x"))]
+                   rendered(ui.withdrawal_request(100, "x"))]
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
         for screen in screens:
             self.assertIn(ui.SIM, screen)
@@ -343,6 +343,55 @@ class DiscordAndBot(Base):
         names = {call.args[0].name for call in bot.tree.add_command.call_args_list}
         self.assertEqual(names, {"simular_pagamento", "simular_entrega", "simular_saque", "simular_reembolso",
                                  "consultar_transacao", "carteira", "sacar"})
+
+
+class ItemAndAmount(Base):
+    async def test_nothing_advances_before_confirming_and_edit_reuses_message(self):
+        data = {"payer": BUYER, "receiver": SELLER, "stage": "item", "item": None, "amount": None,
+                "workflow_message": SimpleNamespace(id=1), "stage_messages": {}}
+        posted = SimpleNamespace(id=50, edit=mock.AsyncMock(), delete=mock.AsyncMock())
+        channel = SimpleNamespace(id=CHANNEL, send=mock.AsyncMock(return_value=posted))
+
+        def say(user, content):
+            return main.on_message(SimpleNamespace(
+                id=900, author=SimpleNamespace(id=user, bot=False), guild=True, channel=channel,
+                content=content, delete=mock.AsyncMock()))
+
+        async def click(field, action, user):
+            response = SimpleNamespace(send_message=mock.AsyncMock(), edit_message=mock.AsyncMock(),
+                                       defer=mock.AsyncMock())
+            await main.InputButton(CHANNEL, field, action).callback(
+                SimpleNamespace(user=SimpleNamespace(id=user), response=response, channel=channel))
+            return response
+
+        with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
+                mock.patch.object(main, "mark_ticket_activity"), \
+                mock.patch.object(main.bot, "process_commands", mock.AsyncMock()), \
+                mock.patch.object(main, "open_amount_stage", mock.AsyncMock()) as to_amount, \
+                mock.patch.object(main, "open_review_stage", mock.AsyncMock()) as to_review:
+            await say(SELLER, "Skin rara")
+            self.assertEqual((data["stage"], data["item"]), ("item_confirm", None))
+            (await click("item", "confirm", BUYER)).defer.assert_not_called()
+            await click("item", "edit", SELLER)
+            await say(SELLER, "Skin lendária")
+            self.assertEqual(channel.send.await_count, 1)
+            self.assertIn("Skin lendária", rendered(posted.edit.call_args.kwargs["view"]))
+            to_amount.assert_not_called()
+            await click("item", "confirm", SELLER)
+            await click("item", "confirm", SELLER)
+            self.assertEqual(data["item"], "Skin lendária")
+            to_amount.assert_awaited_once()
+
+            data.update(stage="amount", input_confirmation=None)
+            await say(BUYER, "cem")
+            await say(BUYER, "muito")
+            self.assertEqual((data["stage"], channel.send.await_count), ("amount", 2))
+            await say(BUYER, "1.500")
+            self.assertEqual((data["stage"], data["amount"]), ("amount_confirm", None))
+            to_review.assert_not_called()
+            await click("amount", "confirm", BUYER)
+            self.assertEqual(data["amount"], "1500,00")
+            to_review.assert_awaited_once()
 
 
 class Migration(unittest.TestCase):
