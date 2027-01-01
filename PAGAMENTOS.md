@@ -4,7 +4,7 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 
 ## Fluxo de teste
 
-1. Abra um ticket, defina pagador, recebedor, produto e valor. Os dois confirmam.
+1. Abra um ticket, defina comprador, vendedor, produto e valor. Os dois confirmam.
 2. O painel **Pagamento** aparece com um PIX fictício (`PIX-SIMULACAO-...`).
 3. Um administrador usa `/simular_pagamento id:MM-000001`.
 4. O comprador clica em **Confirmar Recebimento**.
