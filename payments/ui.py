@@ -4,12 +4,15 @@ AMBIENTE DE SIMULAÇÃO: nada aqui fala com banco ou gateway. O estado vem sempr
 os botões das mensagens do ticket continuam funcionando após reiniciar.
 """
 import asyncio
+import io
 import logging
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
 import discord
+import segno
 from discord import app_commands
 
 import emojis_config
@@ -43,6 +46,8 @@ guild_id_enabled = 0  # 0 = todos os servidores
 bot = None
 core = None  # funções do main.py: get_config, is_admin_member, role_ids_to_list, get_ticket, calculate_middleman_fee
 _sync_locks: dict[int, asyncio.Lock] = {}
+SUPPORT_COOLDOWN = 300  # segundos entre chamados de suporte por negociação
+_support_calls: dict[int, float] = {}
 
 
 # ============================================================
@@ -162,34 +167,52 @@ def stamp(iso):
 def charge_view(row):
     """Mensagem original do pagamento; é editada conforme o estado muda."""
     ref = row["ticket_code"]
-    if row["status"] in ("paid", "delivered", "released"):
-        return notice("Pagamento Aprovado", "Pagamento confirmado. O comprador já pode receber o produto.", PURPLE, ref)
-    label, colour = STATUS[row["status"]]
-    pending = row["status"] == "pending"
-    intro = ("\nA solicitação foi confirmada e os dados do pagamento estão disponíveis abaixo.\n\n"
-             "Confira as informações da negociação e utilize as opções abaixo para visualizar ou copiar "
-             "os dados de pagamento." if pending else "")
-    items = [
-        text(f"## {premium.title_text('pagamento')}Pagamento da Negociação{intro}"),
-        discord.ui.Separator(),
-        text(f"**Produto:** {safe(row['product'])[:900]}\n"
-             f"**Valor da negociação:** {brl(row['price_cents'])}\n"
-             f"**Taxa do Middleman:** {brl(row['mm_fee_cents'])}\n"
-             f"### Total a pagar: {brl(row['total_cents'])}\n"
-             f"**Status:** {label}"),
-    ]
-    if pending:
-        items += [discord.ui.Separator(),
-                  text(f"**PIX Copia e Cola (teste, não é um PIX real)**\n```\n{row['pix_code']}\n```"),
-                  discord.ui.ActionRow(
-                      PayButton("qr", row["id"]), PayButton("copy", row["id"]), PayButton("check", row["id"]))]
+    paid = row["status"] in ("paid", "delivered", "released")
+    label, colour = ("Pago", PURPLE) if paid else STATUS[row["status"]]
+    if row["status"] == "pending":
+        label = "Pendente"
+    items = [text(
+        f"## {premium.title_text('pagamento')}Pagamento do Middleman\n"
+        f"<@{row['buyer_id']}>, confira abaixo as informações referentes à intermediação e realize o pagamento "
+        "para dar continuidade ao atendimento.\n\n"
+        f"* Valor Total: {brl(row['total_cents'])}\n* Status: {label}")]
+    if row["status"] == "pending":
+        items += [discord.ui.ActionRow(PayButton("qr", row["id"]), PayButton("copy", row["id"])),
+                  discord.ui.ActionRow(PayButton("check", row["id"]))]
     return box(*items, colour=colour, ref=ref)
 
 
+# 10, 11 e 12: uma única mensagem com três caixas, enviada quando o pagamento é confirmado.
 def delivery_view(row):
-    return notice("Confirmação de Entrega", "O comprador deve confirmar o recebimento do produto.", PURPLE,
-                  row["ticket_code"], buttons=[PayButton("confirm", row["id"]), PayButton("deliver", row["id"]),
-                                               PayButton("dispute", row["id"])])
+    view = box(text(
+        f"## {premium.title_text('sucesso')}Pagamento Efetuado com Sucesso\n"
+        f"<@{row['seller_id']}>, o pagamento foi confirmado e o valor já está retido pela intermediação. "
+        "Você já pode prosseguir com a entrega do item negociado."), ref=row["ticket_code"])
+    view.add_item(discord.ui.Container(text(
+        f"## {premium.title_text('protocolos')}Protocolos de Segurança\n"
+        "Para garantir a segurança da negociação e facilitar a resolução de possíveis conflitos, siga "
+        "atentamente as orientações abaixo:\n\n"
+        "* Negociação: Todas as etapas devem ocorrer exclusivamente dentro do Ticket de Middleman, garantindo o "
+        "registro das informações e evitando possíveis divergências entre as partes.\n"
+        "* Comprovação da Entrega: Registre a entrega do produto ou o fornecimento das informações de acesso. "
+        "Essas evidências poderão ser utilizadas pela equipe para analisar e solucionar eventuais problemas.\n"
+        "* Compartilhamento de Informações Pessoais: Não compartilhe CPF, dados bancários, números de telefone, "
+        "nomes completos ou outras informações sensíveis com a outra parte, evitando possíveis conflitos, ameaças "
+        "ou tentativas de coação. Todas as transações são realizadas diretamente pelo bot, dispensando a "
+        "exposição de dados pessoais ou bancários entre os participantes e reduzindo o risco de vazamento de "
+        "informações sigilosas."), accent_colour=discord.Colour(PURPLE)))
+    view.add_item(discord.ui.Container(
+        text(f"## {premium.title_text('andamento')}Atendimento em Andamento\n"
+             "Após a conclusão da entrega do item, selecione a opção correspondente para dar continuidade ao "
+             "atendimento:\n\n"
+             "* Liberar Dinheiro: Confirme a conclusão da negociação para liberar o pagamento ao vendedor.\n"
+             "* Abrir Disputa: Utilize esta opção caso ocorra alguma divergência ou problema durante a "
+             "negociação.\n"
+             "* Solicitar Suporte: Contate a equipe de suporte para obter assistência durante o atendimento."),
+        discord.ui.ActionRow(PayButton("confirm", row["id"]), PayButton("dispute", row["id"]),
+                             PayButton("support", row["id"])),
+        accent_colour=discord.Colour(PURPLE)))
+    return view
 
 
 def flow_view(row, phase):
@@ -209,9 +232,10 @@ BUTTONS = {  # ação -> (rótulo, estilo, emoji)
     "copy": ("Copiar PIX", discord.ButtonStyle.primary, "copiar_pix"),
     "check": ("Verificar Pagamento", discord.ButtonStyle.secondary, "verificar_pagamento"),
     "deliver": ("Entreguei", discord.ButtonStyle.secondary, "pp_ticket"),
-    "confirm": ("Confirmar Recebimento", discord.ButtonStyle.success, "pp_confirmar"),
+    "confirm": ("Liberar Dinheiro", discord.ButtonStyle.success, "liberar"),
     "confirm_yes": ("Sim, recebi", discord.ButtonStyle.danger, "pp_confirmar"),
-    "dispute": ("Disputa", discord.ButtonStyle.danger, "pp_cancelar"),
+    "dispute": ("Abrir Disputa", discord.ButtonStyle.danger, "disputa"),
+    "support": ("Solicitar Suporte", discord.ButtonStyle.secondary, "suporte"),
 }
 
 
@@ -253,13 +277,26 @@ async def handle_button(interaction, action, tx_id):
         raise PaymentError("Somente os participantes desta negociação podem usar este botão.")
 
     if action == "qr":
-        return await reply(interaction, "QR Code disponível na futura integração com a gateway.")
+        if row["status"] != "pending":
+            raise PaymentError("Esta cobrança não está mais aberta.")
+        image = io.BytesIO()
+        segno.make(row["pix_code"]).save(image, kind="png", scale=8, border=4)
+        image.seek(0)
+        return await reply(interaction, f"QR Code de teste, não é um PIX real · {brl(row['total_cents'])}",
+                           file=discord.File(image, filename="qrcode-pix.png"))
     if action == "copy":
         if row["status"] != "pending":
             raise PaymentError("Esta cobrança não está mais aberta.")
         return await reply(interaction, f"```\n{row['pix_code']}\n```")
     if action == "check":
-        return await reply(interaction, f"Status: {STATUS[row['status']][0]}.")
+        label = {"pending": "Pendente", "paid": "Pago", "delivered": "Pago", "released": "Pago"}.get(
+            row["status"], STATUS[row["status"]][0])
+        await reply(interaction, f"Status: {label}.")
+        return await sync(tx_id)  # só relê o estado salvo; o clique nunca confirma pagamento
+    if action == "support":
+        if not is_party:
+            raise PaymentError("Somente o comprador ou o vendedor podem solicitar suporte.")
+        return await request_support(interaction, cfg, row)
     if action == "deliver":
         service.mark_delivered(tx_id, user)
         await interaction.response.send_message(view=notice(
@@ -282,6 +319,22 @@ async def handle_button(interaction, action, tx_id):
         if not is_party:
             raise PaymentError("Somente o comprador ou o vendedor podem pedir análise.")
         return await interaction.response.send_modal(DisputeModal(tx_id))
+
+
+async def request_support(interaction, cfg, row):
+    """Chama no ticket os cargos de atendimento e administração configurados no painel."""
+    roles = set(core["role_ids_to_list"](cfg["admin_role_ids"]) + core["role_ids_to_list"](cfg["staff_role_ids"]))
+    if not roles:
+        raise PaymentError("Nenhum cargo de atendimento está configurado. Avise um administrador do servidor.")
+    wait = SUPPORT_COOLDOWN - (time.monotonic() - _support_calls.get(row["id"], -SUPPORT_COOLDOWN))
+    if wait > 0:
+        raise PaymentError("O suporte já foi chamado. Aguarde alguns minutos antes de chamar novamente.")
+    _support_calls[row["id"]] = time.monotonic()
+    await interaction.response.send_message(
+        view=notice("Suporte Solicitado", f"{' '.join(f'<@&{r}>' for r in sorted(roles))}\n"
+                    f"<@{interaction.user.id}> solicitou suporte neste atendimento.", ref=row["ticket_code"]),
+        allowed_mentions=discord.AllowedMentions(
+            everyone=False, users=False, roles=[discord.Object(r) for r in roles]))
 
 
 class DisputeModal(discord.ui.Modal, title="Disputa"):
