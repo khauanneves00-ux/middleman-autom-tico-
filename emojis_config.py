@@ -22,15 +22,17 @@ TITULOS = {
     "andamento": None,
     "adicionar": "mm_adicionar",
     "informacoes": "mm_info_mm",
-    "disputa_solicitada": "mm_disputa",
-    "disputa_assumida": "mm_assumida",
+    "disputa_solicitada": "mm_confirmado",
+    "disputa_assumida": "mm_suporte",
     "wallet": "mm_wallet",
     "reembolso": "mm_reembolso",
+    "suporte_assumido": "mm_suporte",
+    "disputa_resolvida": "mm_info_mm",
 }
 
 BOTOES = {
-    "comprador": "mm_comprador",
-    "vendedor": "mm_vendedor",
+    "comprador": "mm_cifrao",
+    "vendedor": "mm_carrinho",
     "confirmar_solicitacao": "mm_confirmar",
     "cancelar_solicitacao": "mm_cancelar",
     "qr": "mm_qr",
@@ -40,7 +42,7 @@ BOTOES = {
     "disputa": "ic_cancelar",
     "suporte": "mm_ajuda",
     "adicionar_id": "mm_adicionar_id",
-    "sacar": "mm_sacar",
+    "sacar": "mm_saque",
     "saldo": "mm_saldo",
     "extrato": "mm_extrato",
 }
