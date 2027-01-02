@@ -240,7 +240,7 @@ def charge_view(row):
 def info_view(row):
     """Resumo enviado depois das duas confirmações, montado a partir do banco."""
     return box(
-        text(f"# {premium.title_text('resumo')}Informações do Middleman"),
+        text(f"# {premium.title_text('informacoes')}Informações do Middleman"),
         discord.ui.Separator(),
         text(f"## Participantes\n* **Vendedor:** <@{row['seller_id']}>\n* **Comprador:** <@{row['buyer_id']}>"),
         text(f"## Informações\n* **Item:** {safe(row['product'])}\n* **Valor Oferecido:** {brl(row['price_cents'])}"),
@@ -305,7 +305,7 @@ def concluded_view():
 
 
 def dispute_registered_view():
-    return notice("Disputa Solicitada com Sucesso!",
+    return notice(premium.title_text("disputa_solicitada") + "Disputa Solicitada com Sucesso!",
                   "Sua solicitação foi registrada. Em breve, um membro da equipe assumirá o atendimento e dará "
                   "continuidade ao processo.")
 
@@ -641,7 +641,7 @@ async def show_flow(channel, row, phase):
         await channel.send(view=concluded_view(), allowed_mentions=NO_PING)
     else:
         await channel.send(view=notice(
-            "Negociação Reembolsada", f"<@{row['buyer_id']}>, {brl(row['price_cents'])} foram creditados na sua "
+            premium.title_text("reembolso") + "Negociação Reembolsada", f"<@{row['buyer_id']}>, {brl(row['price_cents'])} foram creditados na sua "
             "carteira do Middleman. Este ticket será excluído automaticamente em "
             f"{REFUND_DELETE_MINUTES} minuto.", RED),
             allowed_mentions=NO_PING)
@@ -812,7 +812,7 @@ async def handle_staff(interaction, action, kind, record_id):
     channel = await get_channel(row["channel_id"])
     if channel is None:
         return
-    title, body = (("Disputa Assumida pela Equipe",
+    title, body = ((premium.title_text("disputa_assumida") + "Disputa Assumida pela Equipe",
                     f"<@{interaction.user.id}> assumiu o atendimento desta disputa.")
                    if kind == "dispute" else
                    ("Atendimento Assumido",
@@ -850,7 +850,7 @@ def wallet_view(user_id):
             f"* **Total recebido:** {brl(wallet['received_cents'])}\n"
             f"* **Total sacado:** {brl(wallet['withdrawn_cents'])}")
     if wallet["blocked"]:
-        body += "\n> Carteira bloqueada enquanto houver uma disputa aberta. Seu saldo está preservado."
+        body += f"\n> {premium.moon_text('bloqueio')}Carteira bloqueada enquanto houver uma disputa aberta. Seu saldo está preservado."
     history = []
     if withdrawals:
         history.append("**Saques**\n" + "\n".join(withdrawals))
@@ -901,7 +901,9 @@ class WalletButton(discord.ui.DynamicItem[discord.ui.Button],
                    template=r"mmwallet:(?P<action>withdraw|balance|statement)"):
     def __init__(self, action):
         label, emoji, style = WALLET_BUTTONS[action]
-        super().__init__(discord.ui.Button(label=label, emoji=emoji, style=style, custom_id=f"mmwallet:{action}"))
+        key = {"withdraw": "sacar", "balance": "saldo", "statement": "extrato"}[action]
+        super().__init__(discord.ui.Button(label=label, emoji=premium.button_emoji(key) or emoji, style=style,
+                                           custom_id=f"mmwallet:{action}"))
         self.action = action
 
     @classmethod
@@ -976,7 +978,7 @@ def wallet_hint(guild_id):
 
 
 def wallet_panel_view():
-    return box(text("# Moon Wallet\n> Bem-vindo à Moon Wallet! Aqui, você pode solicitar saques e consultar seu "
+    return box(text(f"# {premium.title_text('wallet')}Moon Wallet\n> Bem-vindo à Moon Wallet! Aqui, você pode solicitar saques e consultar seu "
                     "histórico financeiro."),
                discord.ui.ActionRow(*[WalletButton(action) for action in WALLET_BUTTONS]), mark=True)
 
@@ -1034,7 +1036,8 @@ async def start_withdrawal(interaction, valor, tipo, chave):
         return await reply(interaction, str(exc))
 
     confirm = discord.ui.Button(label="Confirmar", style=discord.ButtonStyle.success, emoji=icon("pp_confirmar"))
-    cancel = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.secondary)
+    cancel = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.secondary,
+                               emoji=premium.button_emoji("cancelar_solicitacao"))
     view = withdrawal_request(quote["amount_cents"], buttons=[confirm, cancel])
 
     async def on_confirm(click):

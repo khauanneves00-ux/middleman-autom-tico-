@@ -1005,7 +1005,7 @@ class AdminPanel(discord.ui.LayoutView):
         preview.stop()
 
         async def emoji_list(interaction):
-            names = [name for name in premium.EMOJIS if name.startswith("ic_")]
+            names = [name for name in premium.EMOJIS if name.startswith(("ic_", "mm_"))]
             lines = "\n".join(f"{emoji(name)} `:{name}:`" for name in names) or "Nenhum emoji carregado."
             await interaction.response.send_message(
                 f"Escreva o código no título ou na descrição para usar o emoji:\n{lines}"[:2000], ephemeral=True)
@@ -1300,7 +1300,7 @@ def add_participant_view(ticket_code=None):
     select.callback = participant_selected
     add_id_button = AddParticipantByIdButton("Adicionar Por ID", "middleman:add_id")
     return layout(
-        md(f"## {em('pp_participante')}Adicionar Participante\nSelecione a pessoa ou informe o ID."),
+        md(f"## {premium.title_text('adicionar')}Adicionar Participante\nSelecione a pessoa ou informe o ID."),
         discord.ui.ActionRow(select),
         discord.ui.ActionRow(add_id_button),
         timeout=3600
@@ -1714,7 +1714,7 @@ class AddParticipantByIdButton(discord.ui.Button):
     """Botão exclusivo para adicionar um participante por ID dentro do ticket."""
     def __init__(self, label, custom_id, style=discord.ButtonStyle.secondary):
         super().__init__(label=label, custom_id=custom_id, style=discord.ButtonStyle.secondary,
-                         emoji=emoji("pp_participante"))
+                         emoji=premium.button_emoji("adicionar_id"))
 
     async def callback(self, interaction):
         data = negotiations.get(interaction.channel.id)
