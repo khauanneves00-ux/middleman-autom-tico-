@@ -9,8 +9,12 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 3. Um administrador usa `/simular_pagamento id:1` (número da transação ou código do ticket, que aparece na log privada).
 4. Saem, com 3 segundos de intervalo: pagamento confirmado, Protocolos de Segurança e Atendimento em Andamento.
 5. O comprador clica em **Liberar Dinheiro**. O saldo entra na carteira do vendedor e o ticket é excluído em 5 minutos.
-6. O vendedor usa `/painel wallet` (ou `/carteira`) e pede o saque.
+6. O vendedor usa o painel da Wallet (ou `/carteira`) e pede o saque.
 7. Um administrador usa `/simular_saque id:<número da solicitação>`.
+
+## Painel da Wallet
+
+Defina o canal em `/painel middleman` > Configurações > Disputas E Suporte. O dono do servidor publica o painel com `/painel wallet` nesse canal. Botões: Sacar, Ver Saldo e Ver Extrato (saques concluídos), todos com resposta privada.
 
 ## Disputas e suporte
 

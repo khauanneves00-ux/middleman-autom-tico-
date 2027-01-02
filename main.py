@@ -186,6 +186,7 @@ def init_database():
             "middleman_fees_thumbnail_url": "TEXT NOT NULL DEFAULT ''",
             "dispute_channel_id": "INTEGER",
             "support_channel_id": "INTEGER",
+            "wallet_channel_id": "INTEGER",
             # Vazio = mensagem original de Protocolos de Segurança (payments/ui.py).
             "middleman_protocols_intro": "TEXT NOT NULL DEFAULT ''",
             "middleman_protocols": "TEXT NOT NULL DEFAULT ''"
@@ -232,7 +233,8 @@ def update_config(guild_id: int, field: str, value):
         "middleman_terms_title", "middleman_terms_banner_url", "middleman_terms_thumbnail_url",
         "middleman_rules_title", "middleman_rules_banner_url", "middleman_rules_thumbnail_url",
         "middleman_fees_banner_url", "middleman_fees_thumbnail_url",
-        "dispute_channel_id", "support_channel_id", "middleman_protocols_intro", "middleman_protocols"
+        "dispute_channel_id", "support_channel_id", "middleman_protocols_intro", "middleman_protocols",
+        "wallet_channel_id"
     }
     if field not in allowed:
         raise ValueError("Campo de configuração não permitido.")
@@ -766,7 +768,8 @@ class AdminPanel(discord.ui.LayoutView):
             sep(),
             md(f"### {em('an_canal')}Disputas E Suporte\n> Canais onde a equipe recebe os chamados:\n\n"
                f"• **Canal de Disputas:** {self.channel_mention(cfg['dispute_channel_id'])}\n"
-               f"• **Canal de Suporte:** {self.channel_mention(cfg['support_channel_id'])}"),
+               f"• **Canal de Suporte:** {self.channel_mention(cfg['support_channel_id'])}\n"
+               f"• **Canal da Wallet:** {self.channel_mention(cfg['wallet_channel_id'])}"),
             sep(),
             discord.ui.ActionRow(self.nav("admins"), self.nav("fees"), self.nav("publish"), self.nav("channels")),
         ]
@@ -786,6 +789,10 @@ class AdminPanel(discord.ui.LayoutView):
             md(f"### {em('an_usuario')}Canal de Suporte\n**Canal Atual:** {self.channel_mention(cfg['support_channel_id'])}"),
             self.channel_picker("support_channel_id", "Selecione o canal de suporte", discord.ChannelType.text,
                                 "Canal de suporte"),
+            sep(),
+            md(f"### {em('pp_valor')}Canal da Wallet\n**Canal Atual:** {self.channel_mention(cfg['wallet_channel_id'])}"),
+            self.channel_picker("wallet_channel_id", "Selecione o canal da Wallet", discord.ChannelType.text,
+                                "Canal da Wallet"),
         ]
 
     def build_stats(self, cfg):
@@ -2484,9 +2491,9 @@ painel_group = app_commands.Group(name="painel", description="Painéis do Middle
 finalizar_group = app_commands.Group(name="finalizar", description="Encerramento pela equipe.", guild_only=True)
 
 
-@painel_group.command(name="wallet", description="Abre a sua carteira: saldo, histórico e saque.")
+@painel_group.command(name="wallet", description="Publica o painel da Wallet (somente o dono do servidor).")
 async def painel_wallet(interaction: discord.Interaction):
-    await payments.open_wallet(interaction)
+    await payments.publish_wallet_panel(interaction)
 
 
 @painel_group.command(name="middleman", description="Abre o painel de gerenciamento do Middleman.")
@@ -2626,7 +2633,7 @@ async def on_guild_channel_delete(channel):
     # Se um canal configurado for apagado, limpa a referência inválida.
     cfg = get_config(channel.guild.id)
     for field in ("panel_channel_id", "ticket_category_id", "log_channel_id", "public_log_channel_id",
-                  "dispute_channel_id", "support_channel_id"):
+                  "dispute_channel_id", "support_channel_id", "wallet_channel_id"):
         if cfg[field] == channel.id:
             update_config(channel.guild.id, field, None)
 
