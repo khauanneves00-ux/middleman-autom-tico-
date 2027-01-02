@@ -1389,16 +1389,18 @@ def summary_layout(channel_id):
     base = parse_money_decimal(d["amount"])
     total_due = (base + fee_decimal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     fee_text = f"R$ {money_text(fee_decimal)}" if fee_label.startswith("R$") else fee_label
-    simulation = f"\n-# {payments.SIM}" if payments.enabled(guild_id) else ""
     return layout(
-        md(f"# {premium.title_text('resumo')}Informações Do Atendimento\n"
-           "* **Participantes:**\n\n"
-           f"* **Vendedor:** <@{d['receiver']}>\n* **Comprador:** <@{d['payer']}>\n\n"
-           "* **Informações:**\n\n"
+        md(f"# {premium.title_text('resumo')}Informações Do Atendimento"),
+        discord.ui.Separator(),
+        md("## Participantes\n"
+           f"* **Vendedor:** <@{d['receiver']}>\n* **Comprador:** <@{d['payer']}>"),
+        discord.ui.Separator(),
+        md("## Informações\n"
            f"* **Item:** {safe_text(d['item'])}\n"
-           f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}\n\n"
-           "* **Middleman:**\n\n"
-           f"* **Taxa do MM:** {fee_text}\n* **Valor Total:** R$ {money_text(total_due)}{simulation}")
+           f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}"),
+        discord.ui.Separator(),
+        md("## Middleman\n"
+           f"* **Taxa do MM:** {fee_text}\n* **Valor Total:** R$ {money_text(total_due)}")
     )
 
 
@@ -1407,8 +1409,8 @@ def confirmation_layout(channel_id):
         md(f"# {premium.title_text('confirmacao')}Confirmação do Middleman\n"
            "> Para prosseguir com o atendimento, ambas as partes deverão confirmar a solicitação de Middleman."),
         discord.ui.ActionRow(
-            WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar Solicitação"),
-            WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar Solicitação")
+            WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar"),
+            WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar")
         ),
         timeout=3600
     )
