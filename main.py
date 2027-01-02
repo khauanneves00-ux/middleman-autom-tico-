@@ -2284,7 +2284,7 @@ async def close_ticket(interaction: discord.Interaction):
     if payments.blocks_close(channel.id):
         return await interaction.response.send_message(
             "Há dinheiro retido neste ticket, então ele não pode ser finalizado. Se houver disputa, use "
-            "Finalizar Disputa. Sem disputa, um administrador usa /simular_entrega ou /simular_reembolso.",
+            "/finalizar disputa. Sem disputa, um administrador usa /simular_entrega ou /simular_reembolso.",
             ephemeral=True)
 
     log_channel = interaction.guild.get_channel(cfg["log_channel_id"]) if cfg["log_channel_id"] else None
@@ -2557,6 +2557,12 @@ async def pular_etapa(interaction: discord.Interaction):
 @finalizar_group.command(name="ticket", description="Finaliza o atendimento atual (somente equipe).")
 async def finalizar_ticket(interaction: discord.Interaction):
     await close_ticket(interaction)
+
+
+@finalizar_group.command(name="disputa", description="Finaliza a disputa deste ticket (somente equipe).")
+@app_commands.describe(ticket="Só se o canal do ticket foi apagado: código, ex.: MM-000001")
+async def finalizar_disputa(interaction: discord.Interaction, ticket: Optional[str] = None):
+    await payments.finish_dispute_command(interaction, ticket)
 
 
 bot.tree.add_command(painel_group)

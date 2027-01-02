@@ -16,7 +16,7 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 
 - Canais da equipe: `/painel middleman` > Configurações > Disputas E Suporte. Sem canal, o aviso vai para a log privada.
 - Uma disputa aberta bloqueia os saques do comprador e do vendedor, sem mover saldo.
-- A equipe finaliza pelo botão **Finalizar Disputa** no ticket. Comprador vencedor recebe o total pago (com a taxa); vendedor vencedor recebe o valor do item.
+- A equipe finaliza somente por `/finalizar disputa` dentro do ticket (se o canal foi apagado, `/finalizar disputa ticket:MM-000001`). Comprador vencedor recebe o total pago (com a taxa); vendedor vencedor recebe o valor do item.
 - Quem participa da negociação não pode assumir nem decidir.
 
 ## Encerramento

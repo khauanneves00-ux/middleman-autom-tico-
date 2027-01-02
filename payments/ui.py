@@ -294,28 +294,28 @@ def released_view(row):
 
 
 def dispute_registered_view():
-    return notice("Disputa registrada com sucesso!",
+    return notice("Disputa Registrada com Sucesso!",
                   "Sua solicitação de disputa foi recebida e registrada pela nossa equipe.\n\n"
-                  "Um membro da equipe será responsável por analisar o ocorrido, verificar as informações da "
-                  "negociação e auxiliar na resolução do problema.\n\n"
-                  "Pedimos que aguarde o atendimento da equipe e mantenha todas as informações relacionadas à "
-                  "negociação disponíveis no ticket.", RED)
+                  "Em breve, um membro responsável irá analisar o ocorrido e verificar as informações necessárias "
+                  "para buscar uma solução adequada.\n\n"
+                  "Pedimos que aguarde o atendimento da equipe.")
 
 
-def finish_panel(row):
-    """Controle da equipe dentro do ticket; vira o resultado depois da decisão."""
-    dispute = service.db.one("SELECT * FROM disputes WHERE transaction_id=? ORDER BY id DESC LIMIT 1", row["id"])
-    if dispute["status"] == "open":
-        return notice("Controle Da Equipe", "Somente membros autorizados da equipe podem finalizar esta disputa.",
-                      RED, buttons=(PayButton("finish", row["id"]),))
-    winner = "Comprador" if dispute["resolution"] == "refund" else "Vendedor"
-    return notice("Disputa Finalizada",
-                  f"* **Vencedor:** {winner} (<@{dispute['winner_id']}>)\n"
-                  f"* **Resultado:** {brl(dispute['amount_cents'])} creditados na carteira do vencedor\n"
-                  f"* **Finalizada por:** <@{dispute['resolved_by']}>\n"
-                  f"* **Data:** <t:{int(datetime.fromisoformat(dispute['resolved_at']).timestamp())}:f>\n"
-                  f"-# Este ticket será excluído em {DELETE_MINUTES} minutos.",
-                  PURPLE)
+def in_dispute_view():
+    return notice("Negociação em Disputa!",
+                  "Esta negociação possui uma disputa em andamento.\n\n"
+                  "As ações de liberação de dinheiro, abertura de novas solicitações e atendimento normal estão "
+                  "temporariamente indisponíveis até que a equipe finalize a disputa.\n\n"
+                  "Aguarde a conclusão do atendimento para continuar.")
+
+
+def assumed_dm_view(row):
+    link = discord.ui.Button(label="Acessar Ticket", emoji=icon("pp_conferir"),
+                             url=f"https://discord.com/channels/{row['guild_id']}/{row['channel_id']}")
+    return notice("Um Staff Assumiu a Disputa!",
+                  "Um membro da equipe de suporte do servidor assumiu a responsabilidade pelo atendimento da sua "
+                  "disputa.\n\nEle irá analisar o ocorrido e acompanhar a situação para buscar uma solução "
+                  "adequada.\n\nAgradecemos pela paciência.", buttons=(link,))
 
 
 BUTTONS = {  # ação -> (rótulo, estilo, emoji)
@@ -363,15 +363,22 @@ async def reply(interaction, content, **kwargs):
 async def handle_button(interaction, action, tx_id):
     row = service.tx(tx_id) if service else None
     # O id vem do botão: confere que a transação é deste servidor e deste ticket.
-    if not row or row["guild_id"] != interaction.guild_id or row["channel_id"] != interaction.channel_id:
+    # Exceção: escolher o vencedor de uma disputa cujo ticket já foi apagado.
+    orphan = bool(row) and action in ("win_buyer", "win_seller") and not core["get_ticket"](row["channel_id"])
+    if not row or row["guild_id"] != interaction.guild_id or (row["channel_id"] != interaction.channel_id and not orphan):
         raise PaymentError("Esta cobrança não pertence a este ticket.")
     user = interaction.user.id
     is_party = user in (row["buyer_id"], row["seller_id"])
     cfg = core["get_config"](interaction.guild_id)
-    if action in ("finish", "win_buyer", "win_seller"):
+    if action == "finish":  # botão de mensagens antigas
+        raise PaymentError("A disputa agora é finalizada com o comando /finalizar disputa.")
+    if action in ("win_buyer", "win_seller"):
         return await finish_dispute(interaction, cfg, row, action)
     if not is_party and not core["is_admin_member"](interaction.user, cfg):
         raise PaymentError("Somente os participantes desta negociação podem usar este botão.")
+
+    if action in ("confirm", "confirm_yes", "deliver", "dispute", "support") and row["status"] == "disputed":
+        return await interaction.response.send_message(view=in_dispute_view(), ephemeral=True)
 
     if action == "qr":
         if row["status"] != "pending":
@@ -424,7 +431,8 @@ async def finish_dispute(interaction, cfg, row, action):
     if interaction.user.id in (row["buyer_id"], row["seller_id"]):
         raise PaymentError("Quem participa da negociação não pode decidir sobre ela.")
     if row["status"] != "disputed":
-        raise PaymentError("Esta disputa já foi finalizada.")
+        finished = service.db.one("SELECT 1 FROM disputes WHERE transaction_id=? AND status='resolved'", row["id"])
+        raise PaymentError("Esta disputa já foi finalizada." if finished else "Não há disputa aberta neste ticket.")
     if action == "finish":
         view = discord.ui.View(timeout=120)
         view.add_item(PayButton("win_buyer", row["id"]))
@@ -435,6 +443,27 @@ async def finish_dispute(interaction, cfg, row, action):
     log.info("Disputa da transação %s finalizada (%s) por %s.", row["id"], winner, interaction.user.id)
     await interaction.response.edit_message(content=f"Disputa finalizada: {winner} venceu.", view=None)
     await sync(row["id"])
+
+
+async def finish_dispute_command(interaction, reference=None):
+    """/finalizar disputa. O código do ticket só é usado quando o canal já não existe."""
+    try:
+        if not enabled(interaction.guild_id):
+            raise PaymentError("Os pagamentos não estão ativos neste servidor.")
+        cfg = core["get_config"](interaction.guild_id)
+        if not core["is_staff_member"](interaction.user, cfg):
+            raise PaymentError("Somente membros autorizados da equipe podem finalizar disputas.")
+        if reference:
+            row = service.find(interaction.guild_id, reference)
+            if row["channel_id"] != interaction.channel_id and core["get_ticket"](row["channel_id"]):
+                raise PaymentError(f"Este ticket ainda existe: use o comando dentro de <#{row['channel_id']}>.")
+        else:
+            row = service.current(interaction.channel_id)
+            if not row or row["guild_id"] != interaction.guild_id:
+                raise PaymentError("Não há disputa aberta neste ticket.")
+        await finish_dispute(interaction, cfg, row, "finish")
+    except PaymentError as exc:
+        await reply(interaction, str(exc))
 
 
 async def request_support(interaction, row):
@@ -569,19 +598,14 @@ async def show_flow(channel, row, phase):
                 service.db.run("UPDATE transactions SET flow_message_id=? WHERE id=?", message.id, row["id"])
         return
 
-    # Os botões de dinheiro saem da mensagem antiga; durante a disputa só o suporte continua.
+    # Durante a disputa os três botões continuam visíveis (o clique é bloqueado); depois dela, saem.
     if row["flow_message_id"]:
-        actions = ("support",) if phase == "disputed" else ()
-        await edit_or_send(channel, row["flow_message_id"], andamento_view(row, actions))
+        view = andamento_view(row) if phase == "disputed" else andamento_view(row, ())
+        await edit_or_send(channel, row["flow_message_id"], view)
 
-    dispute = service.db.one("SELECT * FROM disputes WHERE transaction_id=? ORDER BY id DESC LIMIT 1", row["id"])
     if phase == "disputed":
         await channel.send(view=dispute_registered_view(), allowed_mentions=NO_PING)
-        message = await channel.send(view=finish_panel(row), allowed_mentions=NO_PING)
-        service.db.run("UPDATE disputes SET panel_message_id=? WHERE id=?", message.id, dispute["id"])
         return
-    if dispute and dispute["resolved_by"]:
-        await edit_or_send(channel, dispute["panel_message_id"], finish_panel(row))
     if phase == "released":
         await channel.send(view=released_view(row), allowed_mentions=discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(row["seller_id"])]))
@@ -605,11 +629,11 @@ async def send_dm(user_id, view):
 CARD_HELP = {
     "dispute": (
         "* **Assumir Disputa:** Ao selecionar esta opção, você assumirá oficialmente a responsabilidade pelo "
-        "atendimento desta disputa. Você ficará responsável por analisar as informações da negociação, verificar as "
-        "divergências apresentadas pelas partes e buscar uma solução adequada para o problema. Somente membros "
-        "autorizados poderão assumir disputas.\n"
-        "* **Visualizar Ticket:** Permite visualizar o conteúdo do ticket relacionado à disputa. Envia o link "
-        "direto do ticket, sem assumir a disputa nem alterar o status."),
+        "atendimento desta disputa. Será necessário analisar as informações da negociação, verificar as "
+        "divergências apresentadas pelas partes e buscar uma solução adequada para o problema.\n"
+        "* **Visualizar Ticket:** Permite visualizar o conteúdo do ticket relacionado à disputa. Ao selecionar essa "
+        "opção, você receberá o link direto do ticket para acompanhar a conversa e verificar o ocorrido, sem "
+        "assumir a disputa ou modificar seu responsável."),
     "support": (
         "* **Assumir Suporte:** Ao selecionar esta opção, você ficará responsável por prestar suporte aos "
         "participantes da negociação. Analise a situação apresentada, converse com os envolvidos e forneça o auxílio "
@@ -618,7 +642,7 @@ CARD_HELP = {
         "Envia o link direto do ticket, sem assumir o atendimento."),
 }
 CARDS = {  # tipo -> (tabela, título, rótulo de assumir, coluna do canal configurado)
-    "dispute": ("disputes", "Disputa", "Assumir Disputa", "dispute_channel_id"),
+    "dispute": ("disputes", "Solicitação de Disputa", "Assumir Disputa", "dispute_channel_id"),
     "support": ("support_requests", "Solicitação De Suporte", "Assumir Suporte", "support_channel_id"),
 }
 
@@ -630,31 +654,48 @@ def card_data(kind, record_id):
         f" WHERE r.id=?", record_id)
 
 
-def staff_card(kind, record_id, mention=""):
+def dispute_sections(row):
+    status = ("Finalizada" if row["status"] == "resolved"
+              else "Assumida pela equipe" if row["staff_id"] else "Aguardando a equipe")
+    staff = f"<@{row['staff_id']}>" if row["staff_id"] else "Nenhum até o momento"
+    details = (f"## Detalhes da Disputa\n* **Motivo:** {safe(row['reason'])[:600]}\n* **Status:** {status}\n"
+               f"* **Responsável:** {staff}\n"
+               f"* **Solicitado em:** <t:{int(datetime.fromisoformat(row['created_at']).timestamp())}:f>")
+    if row["origin"] == "system" and row["status"] != "resolved":
+        details += f"\n-# Finalize com /finalizar disputa ticket:{row['ticket_code']}"
+    return [text(f"## Informações do Middleman\n* **Comprador:** <@{row['tx_buyer']}>\n"
+                 f"* **Vendedor:** <@{row['tx_seller']}>\n* **Valor:** {brl(row['total_cents'])}\n"
+                 f"* **Item:** {safe(row['product'])[:300]}\n* **Ticket:** `{row['ticket_code']}`"),
+            discord.ui.Separator(), text(details)]
+
+
+def support_sections(row):
+    status = ("Encerrado" if row["status"] == "closed"
+              else f"Assumido por <@{row['staff_id']}>" if row["staff_id"] else "Aguardando a equipe")
+    return [text("\n".join([
+        f"* **Ticket:** {row['ticket_code']} (<#{row['channel_id']}>)",
+        f"* **Comprador:** <@{row['tx_buyer']}>", f"* **Vendedor:** <@{row['tx_seller']}>",
+        f"* **Valor:** {brl(row['total_cents'])}", "* **Tipo:** Middleman PIX",
+        f"* **Item:** {safe(row['product'])[:300]}",
+        f"* **Solicitado em:** <t:{int(datetime.fromisoformat(row['created_at']).timestamp())}:f>",
+        f"* **Status:** {status}"]))]
+
+
+def staff_card(kind, record_id):
     row = card_data(kind, record_id)
     closed = row["status"] in ("resolved", "closed")
-    if closed:
-        status = "Finalizada" if kind == "dispute" else "Encerrado"
-    else:
-        status = f"Assumido por <@{row['staff_id']}>" if row["staff_id"] else "Aguardando a equipe"
-    lines = [f"* **Ticket:** {row['ticket_code']} (<#{row['channel_id']}>)",
-             f"* **Comprador:** <@{row['tx_buyer']}>", f"* **Vendedor:** <@{row['tx_seller']}>",
-             f"* **Valor:** {brl(row['total_cents'])}", "* **Tipo:** Middleman PIX",
-             f"* **Item:** {safe(row['product'])[:300]}"]
-    if kind == "dispute":
-        lines.append(f"* **Motivo:** {safe(row['reason'])[:600]}")
-    lines += [f"* **Solicitado em:** <t:{int(datetime.fromisoformat(row['created_at']).timestamp())}:f>",
-              f"* **Status:** {status}"]
     title = CARDS[kind][1]
     if kind == "dispute" and row["origin"] == "system":
         title = "Ticket Apagado Com Valor Reservado"
-    items = [text(f"# {title}" + (f"\n{mention}" if mention else "")), discord.ui.Separator(), text("\n".join(lines))]
+    sections = dispute_sections(row) if kind == "dispute" else support_sections(row)
     buttons = []
     if not closed:
         buttons.append(StaffButton("take", kind, record_id, disabled=bool(row["staff_id"])))
     buttons.append(StaffButton("view", kind, record_id))
-    items += [Collapsible("Ver o que cada botão faz", CARD_HELP[kind]), discord.ui.ActionRow(*buttons)]
-    return box(*items, colour=RED if kind == "dispute" else PURPLE)
+    if kind == "dispute":
+        buttons.append(StaffButton("code", kind, record_id))
+    return box(text(f"# {title}"), discord.ui.Separator(), *sections,
+               Collapsible("Ver o que cada botão faz", CARD_HELP[kind]), discord.ui.ActionRow(*buttons))
 
 
 async def send_card(kind, record_id):
@@ -668,9 +709,10 @@ async def send_card(kind, record_id):
         log.warning("%s da transação %s sem canal da equipe configurado.", CARDS[kind][1], row["transaction_id"])
         return False
     roles = sorted(set(core["role_ids_to_list"](cfg["admin_role_ids"]) + core["role_ids_to_list"](cfg["staff_role_ids"])))
-    message = await channel.send(
-        view=staff_card(kind, record_id, " ".join(f"<@&{r}>" for r in roles)),
-        allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=[discord.Object(r) for r in roles]))
+    if roles:  # menção em mensagem separada, acima do aviso
+        await channel.send(" ".join(f"<@&{r}>" for r in roles), allowed_mentions=discord.AllowedMentions(
+            everyone=False, users=False, roles=[discord.Object(r) for r in roles]))
+    message = await channel.send(view=staff_card(kind, record_id), allowed_mentions=NO_PING)
     service.db.run(f"UPDATE {CARDS[kind][0]} SET staff_channel_id=?, staff_message_id=? WHERE id=?",
                    channel.id, message.id, record_id)
     return True
@@ -698,13 +740,15 @@ async def notify_staff(row):
 
 
 class StaffButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r"mmstaff:(?P<action>take|view):(?P<kind>dispute|support):(?P<id>[0-9]+)"):
+                  template=r"mmstaff:(?P<action>take|view|code):(?P<kind>dispute|support):(?P<id>[0-9]+)"):
     def __init__(self, action, kind, record_id, disabled=False):
-        label = CARDS[kind][2] if action == "take" else "Visualizar Ticket"
-        super().__init__(discord.ui.Button(
-            label=label, disabled=disabled, custom_id=f"mmstaff:{action}:{kind}:{record_id}",
-            style=discord.ButtonStyle.success if action == "take" else discord.ButtonStyle.secondary,
-            emoji=icon("pp_confirmar" if action == "take" else "pp_conferir")))
+        label, emoji = {"take": (CARDS[kind][2], "pp_confirmar"), "view": ("Visualizar Ticket", "pp_conferir"),
+                        "code": ("Copiar Código", "ic_documento")}[action]
+        style = discord.ButtonStyle.secondary
+        if action == "take":  # o Discord não tem botão roxo: "primary" é o tom mais próximo
+            style = discord.ButtonStyle.primary if kind == "dispute" else discord.ButtonStyle.success
+        super().__init__(discord.ui.Button(label=label, disabled=disabled, style=style, emoji=icon(emoji),
+                                           custom_id=f"mmstaff:{action}:{kind}:{record_id}"))
         self.action, self.kind, self.record_id = action, kind, record_id
 
     @classmethod
@@ -725,6 +769,8 @@ async def handle_staff(interaction, action, kind, record_id):
     cfg = core["get_config"](interaction.guild_id)
     if not core["is_staff_member"](interaction.user, cfg):
         raise PaymentError("Somente membros autorizados da equipe podem usar este botão.")
+    if action == "code":
+        return await reply(interaction, f"```\n{row['ticket_code']}\n```")
     if action == "view":  # só o link: não assume nem altera nada
         link = f"https://discord.com/channels/{row['guild_id']}/{row['channel_id']}"
         if not core["get_ticket"](row["channel_id"]):
@@ -732,6 +778,11 @@ async def handle_staff(interaction, action, kind, record_id):
         return await reply(interaction, f"Ticket: {link}")
     service.assume(kind, record_id, interaction.guild_id, interaction.user.id, interaction.user.display_name)
     await interaction.response.edit_message(view=staff_card(kind, record_id))
+    if kind == "dispute" and core["get_ticket"](row["channel_id"]):
+        for user_id in (row["tx_buyer"], row["tx_seller"]):
+            if not await send_dm(user_id, assumed_dm_view(row)):
+                service.audit(row["guild_id"], row["channel_id"], interaction.user.id,
+                              "dm_disputa_falhou", str(user_id))
     channel = await get_channel(row["channel_id"])
     if channel is None:
         return
@@ -942,8 +993,7 @@ class FinanceView(discord.ui.LayoutView):
             discord.ui.ActionRow(select),
             discord.ui.ActionRow(
                 self.button("Anterior", lambda i: self.show(i, page=max(0, page - 1))),
-                self.button("Próxima", lambda i: self.show(i, page=page + 1)),
-                self.button("Resolver Disputa", lambda i: i.response.send_modal(ResolveModal(self.guild_id)))),
+                self.button("Próxima", lambda i: self.show(i, page=page + 1))),
             accent_colour=discord.Colour(PURPLE)))
 
     def button(self, label, callback):
@@ -973,35 +1023,6 @@ async def is_finance_admin(interaction):
 async def open_finance(interaction):
     if await is_finance_admin(interaction):
         await interaction.response.send_message(view=FinanceView(interaction.guild_id), ephemeral=True)
-
-
-class AdminModal(discord.ui.Modal):
-    def __init__(self, guild_id, **kwargs):
-        super().__init__(**kwargs)
-        self.guild_id = guild_id
-
-    async def interaction_check(self, interaction):
-        return await is_finance_admin(interaction)
-
-
-class ResolveModal(AdminModal, title="Resolver Disputa Ou Análise"):
-    tx = discord.ui.TextInput(label="Número da transação (#)", max_length=12)
-    decision = discord.ui.TextInput(label="Decisão: LIBERAR ou REEMBOLSAR", max_length=12)
-    note = discord.ui.TextInput(label="Justificativa", style=discord.TextStyle.paragraph,
-                                min_length=10, max_length=500)
-
-    async def on_submit(self, interaction):
-        decision = {"LIBERAR": "release", "REEMBOLSAR": "refund"}.get(str(self.decision).strip().upper())
-        number = str(self.tx).strip().lstrip("#")
-        if not decision or not number.isdigit():
-            return await reply(interaction, "Informe o número e LIBERAR ou REEMBOLSAR.")
-        try:
-            row = service.resolve(int(number), decision, interaction.user.id, str(self.note), self.guild_id)
-        except PaymentError as exc:
-            return await reply(interaction, str(exc))
-        log.info("Transação %s resolvida (%s) por %s.", row["id"], decision, interaction.user.id)
-        await reply(interaction, "Decisão registrada.")
-        await sync(row["id"])
 
 
 # ============================================================
