@@ -14,6 +14,7 @@ from .money import brl
 log = logging.getLogger("pagamentos")
 
 PIX_KEY_TYPES = ("cpf", "cnpj", "email", "phone", "evp")
+BLOCKED = "Sua carteira está bloqueada enquanto houver uma disputa aberta. Seu saldo está preservado."
 
 
 class PaymentError(Exception):
@@ -51,6 +52,23 @@ class PaymentService:
         row = self.db.one("SELECT * FROM wallets WHERE user_id = ?", user_id)
         keys = ("available_cents", "pending_cents", "withdrawing_cents", "received_cents", "withdrawn_cents")
         return {k: row[k] if row else 0 for k in keys}
+
+    def is_blocked(self, user_id, conn=None):
+        """Carteira bloqueada enquanto a pessoa tiver qualquer disputa aberta, como compradora ou vendedora."""
+        sql = "SELECT 1 FROM disputes WHERE status='open' AND (buyer_id=? OR seller_id=?) LIMIT 1"
+        row = conn.execute(sql, (user_id, user_id)).fetchone() if conn else self.db.one(sql, user_id, user_id)
+        return row is not None
+
+    def balances(self, user_id):
+        """Saldos como a pessoa os vê. O bloqueio não move dinheiro: só muda o que pode ser sacado."""
+        wallet = self.wallet(user_id)
+        blocked = self.is_blocked(user_id)
+        disputed = self.db.one("SELECT COALESCE(SUM(seller_cents),0) n FROM transactions"
+                               " WHERE seller_id=? AND status='disputed'", user_id)["n"]
+        return {**wallet, "blocked": blocked,
+                "available_cents": 0 if blocked else wallet["available_cents"],
+                "pending_cents": wallet["pending_cents"] - disputed,
+                "blocked_cents": disputed + (wallet["available_cents"] if blocked else 0)}
 
     def statement(self, user_id, limit=10):
         return self.db.all("SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT ?", user_id, limit)
@@ -186,12 +204,19 @@ class PaymentService:
                 raise PaymentError("Quem participa da negociação não pode decidir sobre ela.")
             if decision == "release":
                 self._release(conn, row, admin_id, f"decisão administrativa: {note}")
-            else:
+            else:  # o comprador recebe de volta tudo o que pagou, taxa inclusa
                 move(conn, row["seller_id"], "refunded", "transaction", tx_id,
                      pending=-row["seller_cents"], actor=admin_id, note=note)
+                move(conn, row["buyer_id"], "refund_received", "transaction", tx_id,
+                     available=row["total_cents"], received=row["total_cents"], actor=admin_id, note=note)
                 update(conn, "transactions", tx_id, status="refunded", problem=note[:300])
-            conn.execute("UPDATE disputes SET status='resolved', resolution=?, resolved_by=?, note=?, resolved_at=?"
-                         " WHERE transaction_id=? AND status='open'", (decision, admin_id, note, now(), tx_id))
+            winner, amount = ((row["seller_id"], row["seller_cents"]) if decision == "release"
+                              else (row["buyer_id"], row["total_cents"]))
+            conn.execute("UPDATE disputes SET status='resolved', resolution=?, resolved_by=?, note=?, resolved_at=?,"
+                         " winner_id=?, amount_cents=? WHERE transaction_id=? AND status='open'",
+                         (decision, admin_id, note, now(), winner, amount, tx_id))
+            self.audit(row["guild_id"], row["channel_id"], admin_id, "disputa_resolvida" if row["status"] == "disputed"
+                       else "decisao_administrativa", f"{decision} {brl(amount)}", conn)
         return self.tx(tx_id)
 
     # ---------- saques ----------
@@ -200,6 +225,8 @@ class PaymentService:
             raise PaymentError("Chave PIX ou tipo de chave inválido.")
         if amount_cents <= 0:
             raise PaymentError("O valor do saque precisa ser maior que zero.")
+        if self.is_blocked(user_id):
+            raise PaymentError(BLOCKED)
         available = self.wallet(user_id)["available_cents"]
         if amount_cents > available:
             raise PaymentError(f"Saldo disponível insuficiente: {brl(available)}.")
@@ -211,6 +238,8 @@ class PaymentService:
         amount, user = quote["amount_cents"], quote["user_id"]
         try:
             with self.db.tx() as conn:
+                if self.is_blocked(user, conn):
+                    raise PaymentError(BLOCKED)
                 wallet = conn.execute("SELECT available_cents FROM wallets WHERE user_id=?", (user,)).fetchone()
                 if amount <= 0 or not wallet or wallet["available_cents"] < amount:
                     raise PaymentError("Saldo disponível insuficiente.")
@@ -231,8 +260,59 @@ class PaymentService:
                 raise PaymentError("Solicitação de saque não encontrada neste servidor.")
             if row["status"] != "pending":
                 raise PaymentError("Este saque não está pendente.")
+            if self.is_blocked(row["user_id"], conn):
+                raise PaymentError("A carteira deste usuário está bloqueada por uma disputa aberta.")
             amount = row["debit_cents"]
             move(conn, row["user_id"], "withdraw_paid", "withdrawal", wd_id, withdrawing=-amount, withdrawn=amount,
                  actor=admin_id, note="saque simulado")
             update(conn, "withdrawals", wd_id, status="paid")
         return self.db.one("SELECT * FROM withdrawals WHERE id=?", wd_id)
+
+    # ---------- equipe: suporte, responsáveis e registro ----------
+    def audit(self, guild_id, channel_id, actor_id, action, detail="", conn=None):
+        sql = ("INSERT INTO audit_log (guild_id, channel_id, actor_id, action, detail, created_at)"
+               " VALUES (?,?,?,?,?,?)")
+        values = (guild_id, channel_id, actor_id, action, detail, now())
+        conn.execute(sql, values) if conn else self.db.run(sql, *values)
+
+    def open_support(self, tx_id, actor_id):
+        try:
+            with self.db.tx() as conn:
+                row = conn.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+                if not row or actor_id not in (row["buyer_id"], row["seller_id"]):
+                    raise PaymentError("Somente o comprador ou o vendedor podem solicitar suporte.")
+                if row["status"] not in ("paid", "delivered", "disputed"):
+                    raise PaymentError("Este atendimento já foi encerrado.")
+                return conn.execute("INSERT INTO support_requests (transaction_id, opened_by, created_at)"
+                                    " VALUES (?,?,?)", (tx_id, actor_id, now())).lastrowid
+        except sqlite3.IntegrityError:
+            raise PaymentError("O suporte já foi solicitado. Aguarde o atendimento da equipe.") from None
+
+    def close_support(self, tx_id):
+        """Encerra o chamado do atendimento; devolve os que mudaram, para atualizar o aviso da equipe."""
+        rows = self.db.all("SELECT id FROM support_requests WHERE transaction_id=? AND status!='closed'", tx_id)
+        self.db.run("UPDATE support_requests SET status='closed', closed_at=? WHERE transaction_id=? AND status!='closed'",
+                    now(), tx_id)
+        return [row["id"] for row in rows]
+
+    def assume(self, kind, record_id, guild_id, staff_id, staff_name):
+        """'dispute' ou 'support'. A trava é o próprio UPDATE: só o primeiro staff consegue."""
+        table = {"dispute": "disputes", "support": "support_requests"}[kind]
+        open_status = "resolved" if kind == "dispute" else "closed"
+        with self.db.tx() as conn:
+            row = conn.execute(f"SELECT r.*, t.guild_id, t.channel_id, t.buyer_id AS tx_buyer, t.seller_id AS tx_seller"
+                               f" FROM {table} r JOIN transactions t ON t.id=r.transaction_id WHERE r.id=?",
+                               (record_id,)).fetchone()
+            if not row or row["guild_id"] != guild_id:
+                raise PaymentError("Atendimento não encontrado neste servidor.")
+            if staff_id in (row["tx_buyer"], row["tx_seller"]):
+                raise PaymentError("Quem participa da negociação não pode assumir este atendimento.")
+            if row["status"] == open_status:
+                raise PaymentError("Este atendimento já foi encerrado.")
+            if row["staff_id"]:
+                raise PaymentError(f"Este atendimento já foi assumido por {row['staff_name']}.")
+            conn.execute(f"UPDATE {table} SET staff_id=?, staff_name=?, assumed_at=? WHERE id=? AND staff_id IS NULL",
+                         (staff_id, staff_name, now(), record_id))
+            self.audit(guild_id, row["channel_id"], staff_id,
+                       "disputa_assumida" if kind == "dispute" else "suporte_assumido", str(record_id), conn)
+        return row
