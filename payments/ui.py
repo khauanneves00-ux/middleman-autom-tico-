@@ -219,20 +219,22 @@ def stamp(iso):
 
 def charge_view(row):
     """Mensagem original do pagamento; é editada conforme o estado muda."""
-    ref = row["ticket_code"]
     paid = row["status"] in ("paid", "delivered", "released")
     label, colour = ("Pago", PURPLE) if paid else STATUS[row["status"]]
     if row["status"] == "pending":
         label = "Pendente"
     items = [text(
         f"# {premium.title_text('pagamento')}Pagamento do Middleman\n"
-        f"> <@{row['buyer_id']}>, confira abaixo as informações referentes à intermediação e realize o pagamento "
+        "> Confira abaixo as informações referentes à intermediação e realize o pagamento "
         "para dar continuidade ao atendimento.\n\n"
         f"* **Valor Total:** {brl(row['total_cents'])}\n* **Status:** {label}")]
     if row["status"] == "pending":
         items += [discord.ui.ActionRow(PayButton("qr", row["id"]), PayButton("copy", row["id"])),
                   discord.ui.ActionRow(PayButton("check", row["id"]))]
-    return box(*items, colour=colour, ref=ref)
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(text(f"<@{row['buyer_id']}>"))
+    view.add_item(discord.ui.Container(*items, accent_colour=discord.Colour(colour)))
+    return view
 
 
 def info_view(row):
@@ -592,7 +594,8 @@ async def show_charge(channel, row):
             pass
     if row["status"] == "pending":
         await channel.send(view=info_view(row), allowed_mentions=NO_PING)
-    message = await channel.send(view=charge_view(row), allowed_mentions=NO_PING)
+    message = await channel.send(view=charge_view(row), allowed_mentions=discord.AllowedMentions(
+        everyone=False, roles=False, users=[discord.Object(row["buyer_id"])]))
     service.db.run("UPDATE transactions SET message_id=? WHERE id=?", message.id, row["id"])
 
 
@@ -1034,16 +1037,17 @@ async def start_withdrawal(interaction, valor, tipo, chave):
 
     confirm = discord.ui.Button(label="Confirmar", style=discord.ButtonStyle.success, emoji=icon("pp_confirmar"))
     cancel = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.secondary)
-    view = withdrawal_request(quote["amount_cents"], "Aguardando confirmação", buttons=[confirm, cancel])
+    view = withdrawal_request(quote["amount_cents"], buttons=[confirm, cancel])
 
     async def on_confirm(click):
         view.stop()
         try:
-            row = service.request_withdrawal(quote)
+            service.request_withdrawal(quote)
         except PaymentError as exc:
             return await click.response.edit_message(view=notice("Saque Não Registrado", str(exc), RED, mark=True))
-        await click.response.edit_message(view=withdrawal_request(
-            row["amount_cents"], WITHDRAWAL_STATUS[row["status"]], ref=f"Saque #{row['id']}", mark=True))
+        await click.response.edit_message(view=notice(
+            "Saque em Andamento",
+            "Seu saque já foi solicitado. Em breve, o dinheiro será depositado na sua conta bancária."))
 
     async def on_cancel(click):
         view.stop()
@@ -1053,8 +1057,8 @@ async def start_withdrawal(interaction, valor, tipo, chave):
     await interaction.response.send_message(view=view, ephemeral=True)
 
 
-def withdrawal_request(amount_cents, status, **kwargs):
-    return notice("Solicitar Saque", f"* **Valor:** {brl(amount_cents)}\n* **Status:** {status}", **{"timeout": 120, "mark": True, **kwargs})
+def withdrawal_request(amount_cents, **kwargs):
+    return notice("Solicitar Saque", f"* **Valor:** {brl(amount_cents)}", **{"timeout": 120, **kwargs})
 
 
 def withdrawal_notice(row):
