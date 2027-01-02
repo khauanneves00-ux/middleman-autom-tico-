@@ -421,7 +421,7 @@ class FakeChannel:
 
     async def send(self, content=None, view=None, **_):
         number = self.id * 1000 + len(self.order)
-        self.messages[number] = view
+        self.messages[number] = view or content
         self.order.append(number)
         return SimpleNamespace(id=number)
 
@@ -431,7 +431,7 @@ class FakeChannel:
         return SimpleNamespace(edit=edit)
 
     def screens(self):
-        return [rendered(self.messages[n]) for n in self.order]
+        return [rendered(m) if hasattr(m, "to_components") else str(m) for m in (self.messages[n] for n in self.order)]
 
 
 STAFF, STAFF_2, DISPUTES, SUPPORT, LOGS = 55, 66, 300, 400, 500
@@ -500,10 +500,21 @@ class StaffFlows(Base):
         tx = await self.start()
         await self.dispute(tx)
         screens = self.channels[CHANNEL].screens()
-        self.assertTrue(any("Disputa registrada com sucesso!" in s for s in screens))
-        self.assertIn("Finalizar Disputa", screens[-1])
-        card = self.channels[DISPUTES].screens()[0]
-        for part in ("MM-000001", f"<@{BUYER}>", "O item não foi entregue.", "Assumir Disputa", "Visualizar Ticket"):
+        self.assertIn("Disputa Registrada com Sucesso!", screens[-1])
+        self.assertFalse(any("Finalizar Disputa" in s or "Controle Da Equipe" in s for s in screens))
+        for label in ("Liberar Dinheiro", "Abrir Disputa", "Solicitar Suporte"):
+            self.assertIn(label, screens[3])  # os botões continuam visíveis
+        for action, user in (("confirm", BUYER), ("confirm_yes", BUYER), ("dispute", SELLER), ("support", SELLER)):
+            click = self.click(user)
+            await ui.handle_button(click, action, tx)
+            self.assertIn("Negociação em Disputa!", rendered(click.response.send_message.call_args.kwargs["view"]))
+        self.assertIsNone(self.service.db.one("SELECT 1 FROM support_requests"))
+        with self.assertRaisesRegex(PaymentError, "finalizar disputa"):
+            self.service.simulate_refund(tx, ADMIN, GUILD)
+        card = self.channels[DISPUTES].screens()[-1]  # antes dele vai a menção, em mensagem separada
+        for part in ("Solicitação de Disputa", "Informações do Middleman", "Detalhes da Disputa", "`MM-000001`",
+                     f"<@{BUYER}>", "O item não foi entregue.", "Aguardando a equipe", "Assumir Disputa",
+                     "Visualizar Ticket", "Copiar Código"):
             self.assertIn(part, card)
         for user in (BUYER, SELLER):
             self.assertTrue(self.service.balances(user)["blocked"])
@@ -522,14 +533,29 @@ class StaffFlows(Base):
         for user in (OTHER, BUYER):
             with self.assertRaises(PaymentError):
                 await ui.handle_staff(self.click(user, DISPUTES), "take", "dispute", dispute)
+        copy = self.click(STAFF, DISPUTES)
+        await ui.handle_staff(copy, "code", "dispute", dispute)
+        self.assertIn("```\nMM-000001\n```", copy.response.send_message.call_args.args[0])
+        ui.send_dm.assert_not_called()
         await ui.handle_staff(self.click(STAFF, DISPUTES), "take", "dispute", dispute)
+        self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list], [BUYER, SELLER])
+        link = ui.send_dm.call_args.args[1].to_components()
+        self.assertIn(f"/channels/{GUILD}/{CHANNEL}", str(link))
         with self.assertRaisesRegex(PaymentError, "já foi assumido"):
             await ui.handle_staff(self.click(STAFF_2, DISPUTES), "take", "dispute", dispute)
+        self.assertEqual(ui.send_dm.call_count, 2)  # sem DM repetida
         self.assertIn("Disputa Assumida pela Equipe", self.channels[CHANNEL].screens()[-1])
 
         for user in (BUYER, SELLER, OTHER):
             with self.assertRaises(PaymentError):
                 await ui.handle_button(self.click(user), "win_buyer", tx)
+            denied = self.click(user)
+            await ui.finish_dispute_command(denied)
+            self.assertNotIn("view", denied.response.send_message.call_args.kwargs)
+        ask = self.click(STAFF)
+        await ui.finish_dispute_command(ask)
+        choices = ask.response.send_message.call_args.kwargs["view"]
+        self.assertEqual([i.custom_id for i in choices.children], [f"mmpay:win_buyer:{tx}", f"mmpay:win_seller:{tx}"])
         await ui.handle_button(self.click(STAFF), "win_buyer", tx)
         with self.assertRaisesRegex(PaymentError, "já foi finalizada"):
             await ui.handle_button(self.click(STAFF), "win_seller", tx)
@@ -539,8 +565,8 @@ class StaffFlows(Base):
         self.assertEqual(self.service.balances(SELLER)["available_cents"], 3500)
         self.assertFalse(self.service.balances(SELLER)["blocked"])
         self.assertIsNotNone(self.service.tx(tx)["delete_at"])
-        self.assertTrue(any("Disputa Finalizada" in s for s in self.channels[CHANNEL].screens()))
-        self.assertIn("Finalizada", self.channels[DISPUTES].screens()[0])
+        self.assertNotIn("Liberar Dinheiro", self.channels[CHANNEL].screens()[3])
+        self.assertIn("Finalizada", self.channels[DISPUTES].screens()[-1])
 
     async def test_seller_wins_and_other_dispute_keeps_block(self):
         other = self.paid(channel=101, code="MM-000002")["id"]
@@ -551,12 +577,22 @@ class StaffFlows(Base):
         self.assertEqual(self.service.wallet(SELLER)["available_cents"], 3500)
         self.assertTrue(self.service.balances(SELLER)["blocked"])  # a outra continua aberta
 
+    async def test_deleted_ticket_dispute_is_finished_by_code(self):
+        tx = await self.start()
+        ui.core["get_ticket"] = lambda _c: None
+        self.service.freeze_orphan(CHANNEL)
+        ask = self.click(STAFF, LOGS)
+        await ui.finish_dispute_command(ask, "MM-000001")
+        self.assertIn("view", ask.response.send_message.call_args.kwargs)
+        await ui.handle_button(self.click(STAFF, LOGS), "win_seller", tx)
+        self.assertEqual(self.service.tx(tx)["status"], "released")
+
     async def test_support_does_not_block_and_is_assumed_once(self):
         tx = await self.start()
         await ui.handle_button(self.click(SELLER), "support", tx)
         with self.assertRaisesRegex(PaymentError, "já foi solicitado"):
             await ui.handle_button(self.click(BUYER), "support", tx)
-        self.assertIn("Assumir Suporte", self.channels[SUPPORT].screens()[0])
+        self.assertIn("Assumir Suporte", self.channels[SUPPORT].screens()[-1])
         self.assertFalse(self.service.is_blocked(SELLER))
         request = self.service.db.one("SELECT id FROM support_requests")["id"]
         await ui.handle_staff(self.click(STAFF, SUPPORT), "take", "support", request)
@@ -565,7 +601,7 @@ class StaffFlows(Base):
         self.assertIn("Atendimento Assumido", self.channels[CHANNEL].screens()[-1])
         self.service.confirm_receipt(tx, BUYER)
         await ui.sync(tx)
-        self.assertIn("Encerrado", self.channels[SUPPORT].screens()[0])
+        self.assertIn("Encerrado", self.channels[SUPPORT].screens()[-1])
 
     async def test_ticket_is_deleted_only_after_the_deadline(self):
         tx = await self.start()

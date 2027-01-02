@@ -191,8 +191,14 @@ class PaymentService:
         return self._decide(tx_id, decision, admin_id, note, guild_id, ("disputed",))
 
     def simulate_refund(self, tx_id, admin_id, guild_id):
-        """Reembolso enquanto o valor ainda está reservado, com ou sem disputa."""
-        return self._decide(tx_id, "refund", admin_id, "reembolso simulado", guild_id, HELD)
+        """Reembolso enquanto o valor ainda está reservado. Disputa aberta só se encerra por /finalizar disputa."""
+        if self._row_status(tx_id, guild_id) == "disputed":
+            raise PaymentError("A negociação está em disputa; use /finalizar disputa.")
+        return self._decide(tx_id, "refund", admin_id, "reembolso simulado", guild_id, ("paid", "delivered"))
+
+    def _row_status(self, tx_id, guild_id):
+        row = self.db.one("SELECT status FROM transactions WHERE id=? AND guild_id=?", tx_id, guild_id)
+        return row["status"] if row else None
 
     def _decide(self, tx_id, decision, admin_id, note, guild_id, allowed):
         with self.db.tx() as conn:
