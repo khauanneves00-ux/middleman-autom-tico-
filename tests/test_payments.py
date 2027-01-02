@@ -289,6 +289,9 @@ class DiscordAndBot(Base):
         request = rendered(ui.withdrawal_request(100))
         for hidden in (ui.SIM, "Status", "Saque #"):
             self.assertNotIn(hidden, request)
+        top, container = ui.success_view(row).to_components()
+        self.assertEqual(top["content"], f"<@{BUYER}> <@{SELLER}>")
+        self.assertIn("o valor está retido", str(container))
         top, container = ui.charge_view(row).to_components()
         self.assertEqual(top["content"], f"<@{BUYER}>")
         self.assertNotIn(f"<@{BUYER}>", str(container))
@@ -338,7 +341,7 @@ class DiscordAndBot(Base):
         self.assertIn("MM-000001", await self.command(ui.consultar_transacao, f"#{tx}"))
         self.assertEqual(self.wallet()["withdrawn_cents"], 3500)
         posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
-        order = ["Informações do Middleman", "Pagamento do Middleman", "Pagamento Efetuado com Sucesso",
+        order = ["Informações do Middleman", "Pagamento do Middleman", "Pagamento Confirmado com Sucesso!",
                  "Protocolos de Segurança", "Atendimento em Andamento", "Pagamento liberado com sucesso!",
                  "Middleman Concluído"]
         self.assertEqual(len(posted), len(order))
@@ -491,7 +494,7 @@ class StaffFlows(Base):
         await ui.sync(tx)
         screens = self.channels[CHANNEL].screens()
         self.assertEqual(len(screens), 4)  # cobrança e as três depois do pagamento
-        for title, screen in zip(("Pagamento do Middleman", "Efetuado com Sucesso",
+        for title, screen in zip(("Pagamento do Middleman", "Confirmado com Sucesso!",
                                   "Protocolos de Segurança", "Atendimento em Andamento"), screens):
             self.assertIn(title, screen)
 
@@ -507,7 +510,7 @@ class StaffFlows(Base):
         tx = await self.start()
         await self.dispute(tx)
         screens = self.channels[CHANNEL].screens()
-        self.assertIn("Disputa Registrada com Sucesso!", screens[-1])
+        self.assertIn("Disputa Solicitada com Sucesso!", screens[-1])
         self.assertFalse(any("Finalizar Disputa" in s or "Controle Da Equipe" in s for s in screens))
         for label in ("Liberar Dinheiro", "Abrir Disputa", "Solicitar Suporte"):
             self.assertIn(label, screens[3])  # os botões continuam visíveis

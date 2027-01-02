@@ -250,11 +250,11 @@ def info_view(row):
 
 def success_view(row):
     view = discord.ui.LayoutView(timeout=None)
-    view.add_item(text(f"<@{row['buyer_id']}> <@{row['seller_id']}>\n"
-                       "O pagamento foi confirmado com sucesso e o valor já está retido pelo sistema de Middleman. "
-                       "Vocês já podem prosseguir com a entrega do item negociado."))
+    view.add_item(text(f"<@{row['buyer_id']}> <@{row['seller_id']}>"))
     view.add_item(discord.ui.Container(
-        text(f"# {premium.title_text('sucesso')}Pagamento Efetuado com Sucesso"),
+        text(f"# {premium.title_text('sucesso')}Pagamento Confirmado com Sucesso!\n"
+             "> O pagamento foi confirmado e o valor está retido pelo sistema de Middleman. Vocês já podem "
+             "prosseguir com a entrega do item negociado."),
         accent_colour=discord.Colour(PURPLE)))
     return view
 
@@ -305,10 +305,9 @@ def concluded_view():
 
 
 def dispute_registered_view():
-    return notice("Disputa Registrada com Sucesso!",
-                  "Sua solicitação de disputa foi recebida e registrada pela nossa equipe. Em breve, um membro "
-                  "responsável analisará o ocorrido e verificará as informações necessárias para buscar uma solução "
-                  "adequada. Pedimos que aguarde o atendimento da equipe com paciência.")
+    return notice("Disputa Solicitada com Sucesso!",
+                  "Sua solicitação foi registrada. Em breve, um membro da equipe assumirá o atendimento e dará "
+                  "continuidade ao processo.")
 
 
 def in_dispute_view():
@@ -322,9 +321,9 @@ def in_dispute_view():
 def assumed_dm_view(row):
     link = discord.ui.Button(label="Acessar Ticket", emoji=icon("pp_conferir"),
                              url=f"https://discord.com/channels/{row['guild_id']}/{row['channel_id']}")
-    return notice("Um Staff Assumiu a Disputa!",
-                  "Um membro da equipe de suporte assumiu o atendimento da sua disputa. Ele analisará o ocorrido e "
-                  "acompanhará a situação para buscar uma solução adequada. Agradecemos pela paciência.",
+    return notice("Um Membro Da Equipe Assumiu a Disputa!",
+                  "Um membro da equipe de suporte assumiu a responsabilidade pelo atendimento da sua solicitação de "
+                  "disputa.",
                   buttons=(link,))
 
 
@@ -570,9 +569,8 @@ async def send_refund_dm(row):
     """Só o comprador, e só depois do crédito gravado (o status 'refunded' nasce na mesma transação)."""
     await send_dm(row["buyer_id"], notice(
         "Reembolso Confirmado!",
-        f"O reembolso da sua negociação foi processado com sucesso. O valor de {brl(row['price_cents'])} já está "
-        "disponível na sua carteira do Middleman e poderá ser utilizado conforme as funcionalidades disponíveis no "
-        "sistema de carteira."))
+        f"O reembolso da sua negociação foi realizado com sucesso! O valor de {brl(row['price_cents'])} já está "
+        "disponível na sua Moon Wallet."))
 
 
 def release_reason(row):
@@ -978,8 +976,8 @@ def wallet_hint(guild_id):
 
 
 def wallet_panel_view():
-    return box(text("# Wallet\n> Consulte seu saldo, solicite saques e acompanhe o seu histórico financeiro "
-                    "pelos botões abaixo."),
+    return box(text("# Moon Wallet\n> Bem-vindo à Moon Wallet! Aqui, você pode solicitar saques e consultar seu "
+                    "histórico financeiro."),
                discord.ui.ActionRow(*[WalletButton(action) for action in WALLET_BUTTONS]), mark=True)
 
 
