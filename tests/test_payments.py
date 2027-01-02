@@ -579,7 +579,7 @@ class StaffFlows(Base):
         self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list[2:]], [BUYER])  # DM do reembolso
         self.assertIn("R$ 35,00", rendered(ui.send_dm.call_args.args[1]))
         self.assertLess(self.service.tx(tx)["delete_at"], ui.later(1.1))
-        self.assertIn("Disputa Resolvida", self.channels[CHANNEL].screens()[-1])
+        self.assertIn("Disputa Resolvida", self.channels[CHANNEL].screens()[-2])
         await ui.sync(tx)
         self.assertEqual(ui.send_dm.call_count, 3)
         self.assertEqual(self.service.balances(SELLER)["available_cents"], 3500)
@@ -614,7 +614,7 @@ class StaffFlows(Base):
                 tx = await self.start()
                 await self.dispute(tx, BUYER)
                 await ui.handle_button(self.click(STAFF), action, tx)
-                screen = self.channels[CHANNEL].screens()[-1]
+                screen = self.channels[CHANNEL].screens()[-2]
                 self.assertIn("Disputa Resolvida", screen)
                 self.assertIn(message, screen)
                 with self.assertRaises(PaymentError):
@@ -645,8 +645,28 @@ class StaffFlows(Base):
                 self.assertEqual(self.service.tx(tx)["status"], "split")
                 row = self.service.db.one("SELECT * FROM disputes")
                 self.assertEqual((row["resolution"], row["amount_cents"]), ("split", price))
-                self.assertIn("dividido igualmente", self.channels[CHANNEL].screens()[-1])
+                self.assertIn("dividido igualmente", self.channels[CHANNEL].screens()[-2])
                 self.assertIsNotNone(self.service.tx(tx)["delete_at"])
+
+    async def test_ticket_closes_one_minute_after_any_dispute_result(self):
+        for action in ("win_buyer", "win_seller", "win_both"):
+            with self.subTest(action):
+                self.setUp()
+                tx = await self.start()
+                await self.dispute(tx)
+                await ui.handle_staff(self.click(STAFF, DISPUTES), "take", "dispute",
+                                      self.service.db.one("SELECT id FROM disputes")["id"])
+                self.assertIsNone(self.service.tx(tx)["delete_at"])  # pedir e assumir não iniciam o prazo
+                await ui.handle_button(self.click(STAFF), action, tx)
+                screens = self.channels[CHANNEL].screens()
+                self.assertIn("Disputa Resolvida", screens[-2])
+                self.assertIn("encerrado em 1 minuto", screens[-1])
+                self.assertTrue(ui.later(0.9) < self.service.tx(tx)["delete_at"] <= ui.later(1))
+                await ui.delete_due()
+                ui.core["finalize_ticket"].assert_not_called()
+                self.service.db.run("UPDATE transactions SET delete_at=?", ui.later(-0.1))
+                await ui.delete_due()
+                ui.core["finalize_ticket"].assert_awaited_once()
 
     async def test_deleted_ticket_dispute_is_finished_by_code(self):
         tx = await self.start()
