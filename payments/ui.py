@@ -1202,9 +1202,22 @@ async def apply_to_transaction(interaction, reference, operation, done):
     await reply(interaction, f"{row['ticket_code']}, transação #{row['id']}: {done}")
 
 
-@admin_command("simular_pagamento", "Aprova o pagamento fictício de uma negociação.")
-async def simular_pagamento(interaction, reference):
-    await apply_to_transaction(interaction, reference, service.simulate_payment, "pagamento aprovado.")
+@app_commands.command(name="simular_pagamento", description="[SIMULAÇÃO] Aprova o pagamento fictício de uma negociação.")
+@app_commands.guild_only()
+@app_commands.describe(id="Opcional: sem ID, aprova o pagamento do ticket onde o comando foi usado")
+async def simular_pagamento(interaction: discord.Interaction, id: str | None = None):
+    if not await is_finance_admin(interaction):
+        return
+    try:
+        reference = (id or "").strip()
+        if not reference:
+            row = service.current(interaction.channel_id)
+            if not row or row["guild_id"] != interaction.guild_id:
+                raise PaymentError("Não há cobrança neste canal. Use o comando dentro do ticket ou informe o ID.")
+            reference = str(row["id"])
+        await apply_to_transaction(interaction, reference, service.simulate_payment, "pagamento aprovado.")
+    except PaymentError as exc:
+        await reply(interaction, str(exc))
 
 
 @admin_command("simular_entrega", "Confirma o recebimento no lugar do comprador.")
@@ -1250,4 +1263,4 @@ async def consultar_transacao(interaction, reference):
     await reply(interaction, "\n".join(lines)[:1900], allowed_mentions=NO_PING)
 
 
-COMMANDS += [carteira, sacar]
+COMMANDS += [simular_pagamento, carteira, sacar]
