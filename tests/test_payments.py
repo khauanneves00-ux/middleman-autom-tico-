@@ -235,7 +235,7 @@ class DiscordAndBot(Base):
         data["summary_message"] = summary
         data["stage_messages"] = {1: summary, 2: original}
         data["workflow_message"] = original
-        self.sent.side_effect = [message(4)]
+        self.sent.side_effect = [message(3), message(5), message(4)]
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
                 mock.patch.object(main, "mark_ticket_activity"), mock.patch.object(main, "send_log", mock.AsyncMock()), \
                 mock.patch.object(main, "get_ticket", return_value={"guild_id": GUILD}):
@@ -245,10 +245,15 @@ class DiscordAndBot(Base):
             async def click(button, user):
                 interaction = self.interaction(user)
                 interaction.message = original
+                before = self.sent.await_count
                 await button.callback(interaction)
                 interaction.response.edit_message.assert_not_called()
-                call = interaction.response.send_message.call_args
-                return rendered(call.kwargs["view"]) if "view" in call.kwargs else call.args[0]
+                if self.sent.await_count > before:  # mensagem solta no canal, não uma resposta
+                    interaction.response.send_message.assert_not_called()
+                    call = self.sent.call_args_list[before]
+                    self.assertEqual(list(call.kwargs), ["view"])
+                    return rendered(call.kwargs["view"])
+                return interaction.response.send_message.call_args.args[0]
 
             self.assertIn(f"<@{BUYER}> confirmou com sucesso a solicitação do Middleman.",
                           await click(confirm, BUYER))
@@ -265,11 +270,12 @@ class DiscordAndBot(Base):
         data = {"payer": BUYER, "receiver": SELLER, "stage": "review"}
         interaction = self.interaction(SELLER)
         interaction.message = SimpleNamespace(id=2)
+        interaction.channel = SimpleNamespace(id=CHANNEL, send=mock.AsyncMock())
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "mark_ticket_activity"):
             await main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar").callback(interaction)
         interaction.response.edit_message.assert_not_called()
         self.assertIn(f"<@{SELLER}> cancelou a solicitação do Middleman.",
-                      rendered(interaction.response.send_message.call_args.kwargs["view"]))
+                      rendered(interaction.channel.send.call_args.kwargs["view"]))
         self.assertEqual(data["stage"], "cancelled")
 
     async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
@@ -285,14 +291,19 @@ class DiscordAndBot(Base):
         screens = [charge, approved, rendered(ui.delivery_view(row)), rendered(ui.wallet_view(SELLER)),
                    rendered(ui.withdrawal_request(100, "x"))]
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
+        ticket = [charge, approved, rendered(ui.delivery_view(row))]
+        for screen in ticket:
+            for hidden in (ui.SIM, "MM-000001"):
+                self.assertNotIn(hidden, screen)
         for screen in screens:
-            self.assertIn(ui.SIM, screen)
+            if screen not in ticket:
+                self.assertIn(ui.SIM, screen)
             for forbidden in ("Gateway:", "Taxa Da Gateway", "Taxa de saque", "RZMPay"):
                 self.assertNotIn(forbidden, screen)
 
     async def test_buttons(self):
         tx = self.negotiation()
-        for action, expected in (("copy", "PIX-SIMULACAO"), ("qr", "QR Code de teste"), ("check", "Pendente")):
+        for action, expected in (("copy", "PIX-SIMULACAO"), ("qr", "QR Code ·"), ("check", "Pendente")):
             interaction = self.interaction(BUYER)
             await ui.handle_button(interaction, action, tx)
             self.assertIn(expected, self.answer(interaction))
@@ -399,6 +410,24 @@ class ItemAndAmount(Base):
             summary = rendered(data["summary_message"].view)
             for part in ("# ", "* **Item:** Skin rara", "* **Valor:** R$ 150,00"):
                 self.assertIn(part, summary)
+
+
+class Collapsibles(Base):
+    async def test_sections_start_closed_and_buttons_stay_outside(self):
+        view = ui.delivery_view(self.service.tx(self.negotiation()))
+        boxes = view.to_components()
+        for box, hidden in ((boxes[1], "Compartilhamento de Informações"), (boxes[2], "Solicitar Suporte:")):
+            section = next(c for c in box["components"] if c["type"] == 24)["items"][0]
+            self.assertFalse(section["expanded"])
+            self.assertIn(hidden, section["components"][0]["content"])
+            self.assertTrue(box["components"][0]["content"].startswith("# "))
+        self.assertEqual([c["type"] for c in boxes[2]["components"]], [10, 24, 1])
+
+        # Ao clicar, o discord.py relê a mensagem: o tipo 24 não pode impedir de achar o botão.
+        message = SimpleNamespace(components=[discord.components._component_factory(c) for c in boxes])
+        found = discord.ui.LayoutView.from_message(message, timeout=None)
+        ids = {getattr(i, "custom_id", None) for i in found.walk_children()}
+        self.assertTrue({"mmpay:confirm:1", "mmpay:dispute:1", "mmpay:support:1"} <= ids)
 
 
 class Migration(unittest.TestCase):

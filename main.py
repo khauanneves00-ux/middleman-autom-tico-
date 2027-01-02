@@ -1417,7 +1417,7 @@ def confirmation_layout(channel_id):
 
 
 def confirmation_response_layout(user_id, cancelled=False):
-    """Resposta separada: a mensagem de confirmação original nunca é editada."""
+    """Mensagem nova no canal: a mensagem de confirmação original nunca é editada."""
     if cancelled:
         return layout(md(f"# {premium.title_text('cancelado')}Solicitação Cancelada\n"
                          f"> <@{user_id}> cancelou a solicitação do Middleman."), colour=0xFF0000)
@@ -1796,7 +1796,8 @@ class WorkflowActionButton(discord.ui.Button):
             if self.action == "cancel_attendance":
                 data["stage"] = "cancelled"
                 keep_confirmation_message(data, interaction.message)
-                await interaction.response.send_message(
+                await interaction.response.defer()
+                await interaction.channel.send(
                     view=confirmation_response_layout(interaction.user.id, cancelled=True))
                 return
 
@@ -1807,8 +1808,8 @@ class WorkflowActionButton(discord.ui.Button):
                 if all_confirmed:
                     data["stage"] = "confirmed"
                     keep_confirmation_message(data, interaction.message)
-                await interaction.response.send_message(
-                    view=confirmation_response_layout(interaction.user.id))
+                await interaction.response.defer()
+                await interaction.channel.send(view=confirmation_response_layout(interaction.user.id))
                 if all_confirmed:
                     cfg = get_config(interaction.guild.id)
                     await send_log(
@@ -2230,7 +2231,7 @@ async def close_ticket(interaction: discord.Interaction):
 
     if payments.blocks_close(channel.id):
         return await interaction.response.send_message(
-            "AMBIENTE DE SIMULAÇÃO: há um pagamento reservado neste ticket. Ele só pode ser finalizado depois que o comprador confirmar "
+            "Há um pagamento reservado neste ticket. Ele só pode ser finalizado depois que o comprador confirmar "
             "o recebimento ou a equipe resolver a disputa.", ephemeral=True)
 
     ticket_code = record["ticket_code"] or f"MM-LEGADO-{channel.id}"
@@ -2323,7 +2324,6 @@ async def close_ticket(interaction: discord.Interaction):
     receipt_lines = [
         f"* {em('an_documento')}**Item:** {item[:900]}",
         f"* {em('an_etiqueta')}**Valor:** {format_brl_display(amount)[:900]}",
-        f"* {em('an_ingresso')}**Código Do Atendimento:** `{ticket_code}`",
     ]
     for label, uid in (("Comprador", payer_id), ("Vendedor", receiver_id)):
         if uid:
