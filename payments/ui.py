@@ -49,6 +49,7 @@ core = None  # funções do main.py: get_config, is_admin_member, role_ids_to_li
 _sync_locks: dict[int, asyncio.Lock] = {}
 STEP_DELAY = 3      # segundos entre as mensagens depois do pagamento
 DELETE_MINUTES = 5  # o ticket é excluído depois que o dinheiro é resolvido
+REFUND_DELETE_MINUTES = 1
 
 PROTOCOLS_INTRO = ("Para garantir a segurança da negociação e facilitar a resolução de possíveis conflitos, siga "
                    "atentamente as orientações abaixo:")
@@ -240,18 +241,20 @@ def info_view(row):
         text(f"# {premium.title_text('resumo')}Informações do Middleman"),
         discord.ui.Separator(),
         text(f"## Participantes\n* **Vendedor:** <@{row['seller_id']}>\n* **Comprador:** <@{row['buyer_id']}>"),
-        discord.ui.Separator(),
         text(f"## Informações\n* **Item:** {safe(row['product'])}\n* **Valor Oferecido:** {brl(row['price_cents'])}"),
-        discord.ui.Separator(),
         text(f"## Middleman\n* **Taxa do MM:** {brl(row['mm_fee_cents'])}\n"
              f"* **Valor Total:** {brl(row['total_cents'])}"))
 
 
 def success_view(row):
-    return box(text(
-        f"# {premium.title_text('sucesso')}Pagamento Efetuado com Sucesso\n"
-        f"> <@{row['seller_id']}>, o pagamento foi confirmado e o valor já está retido pela intermediação.\n"
-        f"> <@{row['buyer_id']}> e <@{row['seller_id']}>, vocês já podem prosseguir com a entrega do item negociado."))
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(text(f"<@{row['buyer_id']}> <@{row['seller_id']}>\n"
+                       "O pagamento foi confirmado com sucesso e o valor já está retido pelo sistema de Middleman. "
+                       "Vocês já podem prosseguir com a entrega do item negociado."))
+    view.add_item(discord.ui.Container(
+        text(f"# {premium.title_text('sucesso')}Pagamento Efetuado com Sucesso"),
+        accent_colour=discord.Colour(PURPLE)))
+    return view
 
 
 def protocols(guild_id):
@@ -301,10 +304,9 @@ def concluded_view():
 
 def dispute_registered_view():
     return notice("Disputa Registrada com Sucesso!",
-                  "Sua solicitação de disputa foi recebida e registrada pela nossa equipe.\n\n"
-                  "Em breve, um membro responsável irá analisar o ocorrido e verificar as informações necessárias "
-                  "para buscar uma solução adequada.\n\n"
-                  "Pedimos que aguarde o atendimento da equipe.")
+                  "Sua solicitação de disputa foi recebida e registrada pela nossa equipe. Em breve, um membro "
+                  "responsável analisará o ocorrido e verificará as informações necessárias para buscar uma solução "
+                  "adequada. Pedimos que aguarde o atendimento da equipe com paciência.")
 
 
 def in_dispute_view():
@@ -419,8 +421,10 @@ async def handle_button(interaction, action, tx_id):
             raise PaymentError("Esta negociação não está aguardando a sua confirmação.")
         view = discord.ui.View(timeout=120)
         view.add_item(PayButton("confirm_yes", tx_id))
-        return await reply(interaction, f"Liberar {brl(row['seller_cents'])} ao vendedor? Não dá para desfazer.",
-                           view=view)
+        return await reply(interaction, f"Deseja liberar **{brl(row['seller_cents'])}** ao vendedor?\n\n"
+                           "Após confirmar esta ação, o pagamento será liberado ao vendedor e não será possível "
+                           "solicitar o reembolso desse valor por meio desta negociação caso ocorra algum problema, "
+                           "desacordo ou divergência posteriormente.", view=view)
     if action == "confirm_yes":
         service.confirm_receipt(tx_id, user)
         await interaction.response.edit_message(content="Recebimento confirmado.", view=None)
@@ -530,6 +534,8 @@ async def sync(tx_id):
                         await update_card("support", support_id)
                     for dispute in service.db.all("SELECT id FROM disputes WHERE transaction_id=?", tx_id):
                         await update_card("dispute", dispute["id"])
+                if row["status"] == "refunded" and row["announced"] != "refunded":
+                    await send_refund_dm(row)
                 return
             await show_charge(channel, row)
             phase = "paid" if row["status"] == "delivered" else row["status"]
@@ -545,7 +551,8 @@ async def sync(tx_id):
 
 async def finish_negotiation(channel, row, phase):
     """Dinheiro resolvido: marca a exclusão do ticket, encerra o suporte e atualiza os avisos da equipe."""
-    service.db.run("UPDATE transactions SET delete_at=COALESCE(delete_at, ?) WHERE id=?", later(DELETE_MINUTES), row["id"])
+    minutes = REFUND_DELETE_MINUTES if phase == "refunded" else DELETE_MINUTES
+    service.db.run("UPDATE transactions SET delete_at=COALESCE(delete_at, ?) WHERE id=?", later(minutes), row["id"])
     for support_id in service.close_support(row["id"]):
         await update_card("support", support_id)
     for dispute in service.db.all("SELECT * FROM disputes WHERE transaction_id=?", row["id"]):
@@ -553,6 +560,17 @@ async def finish_negotiation(channel, row, phase):
     if phase == "released":
         await send_dm(row["seller_id"], notice(
             "Negociação Concluída", f"{brl(row['seller_cents'])} disponível na sua carteira.", PURPLE))
+    if phase == "refunded":
+        await send_refund_dm(row)
+
+
+async def send_refund_dm(row):
+    """Só o comprador, e só depois do crédito gravado (o status 'refunded' nasce na mesma transação)."""
+    await send_dm(row["buyer_id"], notice(
+        "Reembolso Confirmado!",
+        f"O reembolso da sua negociação foi processado com sucesso. O valor de {brl(row['price_cents'])} já está "
+        "disponível na sua carteira do Middleman e poderá ser utilizado conforme as funcionalidades disponíveis no "
+        "sistema de carteira."))
 
 
 def release_reason(row):
@@ -598,7 +616,11 @@ async def show_flow(channel, row, phase):
                 await asyncio.sleep(STEP_DELAY)
             if service.tx(row["id"])["status"] not in ("paid", "delivered"):
                 return
-            message = await channel.send(view=build(row), allowed_mentions=NO_PING)
+            mentions = NO_PING
+            if build is success_view:  # só comprador e vendedor são notificados
+                mentions = discord.AllowedMentions(everyone=False, roles=False, users=[
+                    discord.Object(row["buyer_id"]), discord.Object(row["seller_id"])])
+            message = await channel.send(view=build(row), allowed_mentions=mentions)
             service.db.run("UPDATE transactions SET delivery_step=? WHERE id=?", step, row["id"])
             if build is andamento_view:
                 service.db.run("UPDATE transactions SET flow_message_id=? WHERE id=?", message.id, row["id"])
@@ -618,8 +640,9 @@ async def show_flow(channel, row, phase):
         await channel.send(view=concluded_view(), allowed_mentions=NO_PING)
     else:
         await channel.send(view=notice(
-            "Negociação Reembolsada", f"<@{row['buyer_id']}>, {brl(row['total_cents'])} foram creditados na sua "
-            f"carteira ({wallet_hint(row['guild_id'])}).\n-# Este ticket será excluído em {DELETE_MINUTES} minutos.", RED),
+            "Negociação Reembolsada", f"<@{row['buyer_id']}>, {brl(row['price_cents'])} foram creditados na sua "
+            "carteira do Middleman. Este ticket será excluído automaticamente em "
+            f"{REFUND_DELETE_MINUTES} minuto.", RED),
             allowed_mentions=NO_PING)
 
 
