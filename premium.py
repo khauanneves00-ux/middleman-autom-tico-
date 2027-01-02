@@ -27,6 +27,17 @@ ALIASES = {
     "pp_valor": "saco", "pp_conferir": "escudo", "pp_ticket": "ticket", "pp_participante": "grupo",
     "pp_cancelar": "cancelar", "pp_definir": "saco", "pp_editar": "lapis", "pp_confirmar": "check",
 }
+# coleção roxa do Moon Middleman (assets/moon/mm_*.png), na ordem da imagem de referência
+MOON = tuple(f"mm_{n}" for n in (
+    "adicionar", "adicionar_id", "funcoes", "vendedor", "comprador", "negociacao",
+    "item", "info_mm", "confirmar", "confirmado", "carteira", "qr",
+    "pix", "verificar", "pago", "disputa", "assumida", "wallet",
+    "sacar", "saldo", "extrato", "reembolso", "sino", "megafone",
+    "estrela", "bloqueio", "seguranca", "cancelar", "ajuda", "grafico"))
+MOON_DIR = os.path.join(os.path.dirname(__file__), "assets", "moon")
+# telas que já tinham ícone de comunicado, estatística ou cancelamento
+MOON_ALIASES = {"an_megafone": "megafone", "an_megafone_on": "megafone", "an_grafico": "grafico",
+                "ga_status": "grafico", "pp_cancelar": "cancelar"}
 # sem equivalente na coleção: continuam com o desenho anterior
 NAMES = tuple(f"premium_3d_{n}" for n in ("coroa", "pausa", "ligado", "desligado"))
 EMOJIS = {}  # nome -> discord.PartialEmoji, preenchido em load()
@@ -77,6 +88,10 @@ def new_text(name):
     emoji = EMOJIS.get(f"ic_{name}")
     return f"{emoji} " if emoji else ""
 
+def moon_text(name):
+    emoji = EMOJIS.get(f"mm_{name}")
+    return f"{emoji} " if emoji else ""
+
 def resolve(value):
     """Nome de emoji do bot, "<:nome:id>" ou emoji comum -> emoji pronto para usar, ou None."""
     if not value:
@@ -98,7 +113,7 @@ async def load(client):
         have = {x.name: x for x in await client.fetch_application_emojis()}
     except Exception as ex:
         return log.warning("emojis do Premium indisponíveis: %s", ex)
-    for folder, name in [(DIR, n) for n in NAMES] + [(ICON_DIR, n) for n in ICONS] + [(PANEL_DIR, n) for n in PANEL] + [(NEW_DIR, n) for n in NEW] + [(PLAN_DIR, n) for n in PLAN]:
+    for folder, name in [(DIR, n) for n in NAMES] + [(ICON_DIR, n) for n in ICONS] + [(PANEL_DIR, n) for n in PANEL] + [(NEW_DIR, n) for n in NEW] + [(PLAN_DIR, n) for n in PLAN] + [(MOON_DIR, n) for n in MOON]:
         try:
             x = have.get(name)
             if x is None:
@@ -109,4 +124,6 @@ async def load(client):
             log.warning("emoji %s indisponível (arquivo %s): %s", name, os.path.join(folder, f"{name}.png"), ex)
     for old, new in ALIASES.items():
         if emoji := EMOJIS.get(f"ic_{new}"): EMOJIS[old] = emoji
+    for old, new in MOON_ALIASES.items():
+        if emoji := EMOJIS.get(f"mm_{new}"): EMOJIS[old] = emoji
     log.info("emojis carregados: %s", " ".join(map(str, EMOJIS.values())))
