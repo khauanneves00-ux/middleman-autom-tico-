@@ -1455,12 +1455,13 @@ def summary_layout(channel_id):
     fee_text = f"R$ {money_text(fee_decimal)}" if fee_label.startswith("R$") else fee_label
     return layout(
         md(f"# {premium.title_text('resumo')}Informações Do Atendimento"),
-        md("## Participantes\n"
+        discord.ui.Separator(),
+        md("### Participantes\n"
            f"* **Vendedor:** <@{d['receiver']}>\n* **Comprador:** <@{d['payer']}>"),
-        md("## Informações\n"
+        md("### Informações\n"
            f"* **Item:** {safe_text(d['item'])}\n"
            f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}"),
-        md("## Middleman\n"
+        md("### Middleman\n"
            f"* **Taxa do MM:** {fee_text}\n* **Valor Total:** R$ {money_text(total_due)}")
     )
 
@@ -2270,7 +2271,7 @@ def ticket_data(channel_id, tx):
     if tx:
         data.update(payer=tx["buyer_id"], receiver=tx["seller_id"], item=tx["product"],
                     amount=money_text(Decimal(tx["price_cents"]) / 100),
-                    stage="confirmed" if tx["status"] == "released" else "cancelled")
+                    stage="confirmed" if tx["status"] in ("released", "split") else "cancelled")
     return data
 
 
@@ -2288,7 +2289,7 @@ async def close_ticket(interaction: discord.Interaction):
     if payments.blocks_close(channel.id):
         return await interaction.response.send_message(
             "Há dinheiro retido neste ticket, então ele não pode ser finalizado. Se houver disputa, use "
-            "/finalizar disputa. Sem disputa, um administrador usa /simular_entrega ou /simular_reembolso.",
+            "/finalizar disputa. Sem disputa, um administrador usa /confirmar_entrega ou /reembolsar.",
             ephemeral=True)
 
     log_channel = interaction.guild.get_channel(cfg["log_channel_id"]) if cfg["log_channel_id"] else None
@@ -2328,7 +2329,9 @@ def log_additional_lines(tx, dispute, actor):
     winner, staff_id = "Nenhuma", None
     if dispute:
         staff_id = dispute["resolved_by"] or dispute["staff_id"]
-        if dispute["winner_id"]:
+        if dispute["resolution"] == "split":
+            winner = "Ambos (valor dividido)"
+        elif dispute["winner_id"]:
             role = "Comprador" if dispute["winner_id"] == tx["buyer_id"] else "Vendedor"
             winner = f"Vencedor: <@{dispute['winner_id']}> ({role})\nID: {dispute['winner_id']}"
     elif tx:
@@ -2342,7 +2345,8 @@ def log_additional_lines(tx, dispute, actor):
         status = "Sem pagamento"
     else:
         status = {"released": "Valor liberado ao vendedor.",
-                  "refunded": "Valor reembolsado ao comprador."}.get(tx["status"], "Pagamento não concluído")
+                  "refunded": "Valor reembolsado ao comprador.",
+                  "split": "Valor dividido entre comprador e vendedor."}.get(tx["status"], "Pagamento não concluído")
     return (f"• **Disputa:** {winner}\n"
             f"• **Atendente:** {attendant}\n"
             f"• **Status:** {status}")
@@ -2501,7 +2505,7 @@ async def painel(interaction: discord.Interaction):
     await interaction.response.send_message(view=AdminPanel(interaction.guild), ephemeral=True)
 
 
-@bot.tree.command(name="pular_etapa", description="Avança uma etapa do fluxo para testar as telas do ticket.")
+@bot.tree.command(name="pular_etapa", description="Avança uma etapa do fluxo do ticket.")
 @app_commands.guild_only()
 async def pular_etapa(interaction: discord.Interaction):
     if not isinstance(interaction.user, discord.Member):
@@ -2512,7 +2516,7 @@ async def pular_etapa(interaction: discord.Interaction):
     cfg = get_config(interaction.guild.id)
     if not is_admin_member(interaction.user, cfg):
         return await interaction.response.send_message(
-            "Somente administradores autorizados podem usar este comando de teste.",
+            "Somente administradores autorizados podem usar este comando.",
             ephemeral=True
         )
 
@@ -2528,13 +2532,13 @@ async def pular_etapa(interaction: discord.Interaction):
         data["stage"] = "roles"
         return await update_workflow_message(interaction, role_layout(channel_id))
     elif stage == "roles":
-        # Em modo de visualização, a mesma conta é usada como participante fictício.
+        # A mesma conta ocupa os dois papéis; a cobrança não é criada nesse caso.
         data["payer"] = interaction.user.id
         data["receiver"] = interaction.user.id
         data["stage"] = "item"
         new_view = item_prompt_layout(channel_id)
     elif stage == "item":
-        data["item"] = "Produto de demonstração"
+        data["item"] = "Item não informado"
         data["stage"] = "amount"
         return await update_workflow_message(interaction, amount_prompt_layout(channel_id))
     elif stage == "amount":
@@ -2546,7 +2550,7 @@ async def pular_etapa(interaction: discord.Interaction):
         return await update_workflow_message(interaction, confirmation_layout(channel_id))
     elif stage == "finished":
         return await interaction.response.send_message(
-            "Esta etapa antiga foi concluída. Abra uma nova negociação para testar o novo fluxo.", ephemeral=True
+            "Esta etapa antiga foi concluída. Abra uma nova negociação.", ephemeral=True
         )
     elif stage == "confirmed":
         return await interaction.response.send_message("A negociação já foi confirmada.", ephemeral=True)

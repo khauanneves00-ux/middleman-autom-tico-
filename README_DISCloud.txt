@@ -25,4 +25,4 @@ DATABASE_PATH nas variáveis da aplicação para apontar para outro caminho
 gravável/persistente disponibilizado pela hospedagem.
 
 PAGAMENTOS:
-Hoje em AMBIENTE DE SIMULAÇÃO (nenhum dinheiro real). Veja PAGAMENTOS.md.
+Confirmação manual pela equipe, sem gateway. Veja PAGAMENTOS.md.
