@@ -1315,8 +1315,8 @@ def role_layout(channel_id):
            "> Selecione a função que corresponde à sua participação nesta negociação de Middleman:\n\n"
            f"* **Vendedor:**{seller}\n* **Comprador:**{buyer}"),
         discord.ui.ActionRow(
-            MiddlemanRoleButton(channel_id, "payer", "Sou o Comprador"),
-            MiddlemanRoleButton(channel_id, "receiver", "Sou o Vendedor")
+            MiddlemanRoleButton(channel_id, "receiver", "Vendedor"),
+            MiddlemanRoleButton(channel_id, "payer", "Comprador")
         ),
         timeout=3600
     )

@@ -559,8 +559,14 @@ class StaffFlows(Base):
         with self.assertRaisesRegex(PaymentError, "já foi finalizada"):
             await ui.handle_button(self.click(STAFF), "win_seller", tx)
         row = self.service.db.one("SELECT * FROM disputes")
-        self.assertEqual((row["winner_id"], row["resolved_by"], row["amount_cents"]), (BUYER, STAFF, 3700))
-        self.assertEqual(self.service.balances(BUYER)["available_cents"], 3700)
+        self.assertEqual((row["winner_id"], row["resolved_by"], row["amount_cents"]), (BUYER, STAFF, 3500))
+        self.assertEqual(self.service.balances(BUYER)["available_cents"], 3500)  # sem a taxa
+        self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list[2:]], [BUYER])  # DM do reembolso
+        self.assertIn("R$ 35,00", rendered(ui.send_dm.call_args.args[1]))
+        self.assertLess(self.service.tx(tx)["delete_at"], ui.later(1.1))
+        self.assertTrue(any("automaticamente em 1 minuto" in s for s in self.channels[CHANNEL].screens()))
+        await ui.sync(tx)
+        self.assertEqual(ui.send_dm.call_count, 3)
         self.assertEqual(self.service.balances(SELLER)["available_cents"], 3500)
         self.assertFalse(self.service.balances(SELLER)["blocked"])
         self.assertIsNotNone(self.service.tx(tx)["delete_at"])
@@ -575,6 +581,14 @@ class StaffFlows(Base):
         await ui.handle_button(self.click(STAFF), "win_seller", tx)
         self.assertEqual(self.service.wallet(SELLER)["available_cents"], 3500)
         self.assertTrue(self.service.balances(SELLER)["blocked"])  # a outra continua aberta
+
+    async def test_refund_dm_goes_out_even_without_the_ticket(self):
+        tx = await self.start()
+        self.service.simulate_refund(tx, ADMIN, GUILD)
+        del self.channels[CHANNEL]
+        await ui.sync(tx)
+        await ui.sync(tx)
+        self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list], [BUYER])
 
     async def test_deleted_ticket_dispute_is_finished_by_code(self):
         tx = await self.start()

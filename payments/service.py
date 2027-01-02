@@ -210,14 +210,14 @@ class PaymentService:
                 raise PaymentError("Quem participa da negociação não pode decidir sobre ela.")
             if decision == "release":
                 self._release(conn, row, admin_id, f"decisão administrativa: {note}")
-            else:  # o comprador recebe de volta tudo o que pagou, taxa inclusa
+            else:  # o comprador recebe o valor do item; a taxa do Middleman não é devolvida
                 move(conn, row["seller_id"], "refunded", "transaction", tx_id,
                      pending=-row["seller_cents"], actor=admin_id, note=note)
                 move(conn, row["buyer_id"], "refund_received", "transaction", tx_id,
-                     available=row["total_cents"], received=row["total_cents"], actor=admin_id, note=note)
+                     available=row["price_cents"], received=row["price_cents"], actor=admin_id, note=note)
                 update(conn, "transactions", tx_id, status="refunded", problem=note[:300])
             winner, amount = ((row["seller_id"], row["seller_cents"]) if decision == "release"
-                              else (row["buyer_id"], row["total_cents"]))
+                              else (row["buyer_id"], row["price_cents"]))
             conn.execute("UPDATE disputes SET status='resolved', resolution=?, resolved_by=?, note=?, resolved_at=?,"
                          " winner_id=?, amount_cents=? WHERE transaction_id=? AND status='open'",
                          (decision, admin_id, note, now(), winner, amount, tx_id))

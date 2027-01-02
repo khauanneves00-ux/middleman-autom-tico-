@@ -20,7 +20,7 @@ Defina o canal em `/painel middleman` > Configurações > Disputas E Suporte. O 
 
 - Canais da equipe: `/painel middleman` > Configurações > Disputas E Suporte. Sem canal, o aviso vai para a log privada.
 - Uma disputa aberta bloqueia os saques do comprador e do vendedor, sem mover saldo.
-- A equipe finaliza somente por `/finalizar disputa` dentro do ticket (se o canal foi apagado, `/finalizar disputa ticket:MM-000001`). Comprador vencedor recebe o total pago (com a taxa); vendedor vencedor recebe o valor do item.
+- A equipe finaliza somente por `/finalizar disputa` dentro do ticket (se o canal foi apagado, `/finalizar disputa ticket:MM-000001`). Comprador vencedor recebe o valor do item (a taxa não é devolvida); vendedor vencedor recebe o valor do item.
 - Quem participa da negociação não pode assumir nem decidir.
 
 ## Encerramento
@@ -33,7 +33,7 @@ Defina o canal em `/painel middleman` > Configurações > Disputas E Suporte. O 
 |---|---|---|
 | `/simular_pagamento` | negociação | Aprova o pagamento |
 | `/simular_entrega` | negociação | Confirma o recebimento no lugar do comprador |
-| `/simular_reembolso` | negociação | Devolve o total à carteira do comprador enquanto o valor não foi liberado |
+| `/simular_reembolso` | negociação | Devolve o valor do item (sem a taxa) à carteira do comprador enquanto o valor não foi liberado |
 | `/simular_saque` | saque | Conclui o saque e avisa o usuário |
 | `/consultar_transacao` | negociação | Mostra dados, estado, movimentações e disputas |
 
