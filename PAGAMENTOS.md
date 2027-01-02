@@ -6,7 +6,7 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 
 1. Abra um ticket, defina comprador, vendedor, item e valor. Os dois clicam em **Confirmar** (não há cancelar).
 2. O ticket é limpo e, 5 segundos depois, saem **Informações do Middleman** e o pagamento.
-3. Um administrador usa `/simular_pagamento id:1` (número da transação ou código do ticket, que aparece na log privada).
+3. Um administrador usa `/simular_pagamento` dentro do ticket. Fora dele, informe `id:` (número da transação ou código do ticket).
 4. Saem, com 3 segundos de intervalo: pagamento confirmado, Protocolos de Segurança e Atendimento em Andamento.
 5. O comprador clica em **Liberar Dinheiro**. O saldo entra na carteira do vendedor e o ticket é excluído em 5 minutos.
 6. O vendedor usa o painel da Wallet (ou `/carteira`) e pede o saque.

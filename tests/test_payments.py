@@ -324,6 +324,12 @@ class DiscordAndBot(Base):
             self.assertIn("permissão", await self.command(command, "1", user=BUYER, admin=False))
         self.assertEqual(self.service.tx(1)["status"], "pending")
 
+    async def test_simulate_payment_without_id_uses_the_ticket(self):
+        tx = self.negotiation()
+        self.sent.side_effect = [SimpleNamespace(id=n) for n in range(555, 565)]
+        self.assertIn("aprovado", await self.command(ui.simular_pagamento, None))
+        self.assertEqual(self.service.tx(tx)["status"], "paid")
+
     async def test_complete_flow(self):
         tx = self.negotiation()
         self.sent.side_effect = [SimpleNamespace(id=n) for n in range(555, 565)]
