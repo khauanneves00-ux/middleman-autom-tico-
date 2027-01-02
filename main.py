@@ -22,6 +22,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import perfil
 import premium
 from payments import ui as payments
 from payments.money import parse_cents
@@ -2575,6 +2576,7 @@ async def finalizar_disputa(interaction: discord.Interaction, ticket: Optional[s
 
 bot.tree.add_command(painel_group)
 bot.tree.add_command(finalizar_group)
+bot.tree.add_command(perfil.perfil)
 
 @bot.tree.command(name="status_tickets", description="Mostra o estado da configuração do sistema.")
 @app_commands.guild_only()
