@@ -332,7 +332,7 @@ BUTTONS = {  # ação -> (rótulo, estilo, emoji)
     "copy": ("Copiar PIX", discord.ButtonStyle.primary, "copiar_pix"),
     "check": ("Verificar Pagamento", discord.ButtonStyle.secondary, "verificar_pagamento"),
     "deliver": ("Entreguei", discord.ButtonStyle.secondary, "pp_ticket"),
-    "confirm": ("Liberar Dinheiro", discord.ButtonStyle.success, "liberar"),
+    "confirm": ("Liberar Dinheiro", discord.ButtonStyle.secondary, "liberar"),
     "confirm_yes": ("Sim, recebi", discord.ButtonStyle.danger, "pp_confirmar"),
     "dispute": ("Abrir Disputa", discord.ButtonStyle.danger, "disputa"),
     "support": ("Solicitar Suporte", discord.ButtonStyle.secondary, "suporte"),
@@ -445,15 +445,37 @@ async def finish_dispute(interaction, cfg, row, action):
         finished = service.db.one("SELECT 1 FROM disputes WHERE transaction_id=? AND status='resolved'", row["id"])
         raise PaymentError("Esta disputa já foi finalizada." if finished else "Não há disputa aberta neste ticket.")
     if action == "finish":
-        view = discord.ui.View(timeout=120)
-        view.add_item(PayButton("win_buyer", row["id"]))
-        view.add_item(PayButton("win_seller", row["id"]))
-        return await reply(interaction, "Quem venceu a disputa? Não dá para desfazer.", view=view)
+        # Components V2 não aceita texto solto: o aviso de simulação vai dentro do cartão.
+        return await interaction.response.send_message(view=winner_choice_view(row["id"]), ephemeral=True)
     decision, winner = ("refund", "comprador") if action == "win_buyer" else ("release", "vendedor")
     service.resolve(row["id"], decision, interaction.user.id, f"vencedor: {winner}", interaction.guild_id)
     log.info("Disputa da transação %s finalizada (%s) por %s.", row["id"], winner, interaction.user.id)
-    await interaction.response.edit_message(content=f"Disputa finalizada: {winner} venceu.", view=None)
+    await interaction.response.edit_message(view=notice(f"Disputa finalizada: {winner} venceu.", mark=True))
     await sync(row["id"])
+
+
+def winner_choice_view(tx_id):
+    return box(
+        text("# ⚠️ Atenção!\n> Analise cuidadosamente as informações da negociação antes de definir o vencedor. Essa "
+             "decisão determinará o destino do valor retido pelo Middleman e não poderá ser desfeita após a "
+             "confirmação."),
+        text("**Comprador**\n> Selecionar o comprador como vencedor fará com que o valor da negociação seja "
+             "reembolsado e creditado diretamente na carteira Moon Wallet do comprador, permitindo que ele solicite "
+             "o saque posteriormente.\n\n"
+             "**Vendedor**\n> Selecionar o vendedor como vencedor fará com que o valor da negociação seja liberado "
+             "e creditado diretamente na carteira Moon Wallet do vendedor, permitindo que ele solicite o saque "
+             "posteriormente."),
+        discord.ui.ActionRow(PayButton("win_buyer", tx_id), PayButton("win_seller", tx_id)),
+        timeout=120, mark=True)
+
+
+def dispute_resolved_view(buyer_won):
+    body = ("o comprador foi definido como vencedor. O valor da negociação foi reembolsado e creditado na carteira "
+            "Moon Wallet do comprador." if buyer_won else
+            "o vendedor foi definido como vencedor. O valor da negociação foi liberado e creditado na carteira "
+            "Moon Wallet do vendedor.")
+    return notice(premium.title_text("disputa_resolvida") + "Disputa Resolvida",
+                  "A disputa foi encerrada e " + body)
 
 
 async def finish_dispute_command(interaction, reference=None):
@@ -635,6 +657,9 @@ async def show_flow(channel, row, phase):
     if phase == "disputed":
         await channel.send(view=dispute_registered_view(), allowed_mentions=NO_PING)
         return
+    if service.db.one("SELECT 1 FROM disputes WHERE transaction_id=? AND status='resolved'", row["id"]):
+        await channel.send(view=dispute_resolved_view(phase == "refunded"), allowed_mentions=NO_PING)
+        return
     if phase == "released":
         await channel.send(view=released_view(row), allowed_mentions=discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(row["seller_id"])]))
@@ -815,7 +840,7 @@ async def handle_staff(interaction, action, kind, record_id):
     title, body = ((premium.title_text("disputa_assumida") + "Disputa Assumida pela Equipe",
                     f"<@{interaction.user.id}> assumiu o atendimento desta disputa.")
                    if kind == "dispute" else
-                   ("Atendimento Assumido",
+                   (premium.title_text("suporte_assumido") + "Atendimento Assumido",
                     f"O membro da equipe <@{interaction.user.id}> assumiu seu atendimento.\n\nEm breve, ele irá "
                     "analisar sua solicitação e prestar o auxílio necessário."))
     await channel.send(view=notice(title, body), allowed_mentions=NO_PING)
@@ -891,7 +916,7 @@ class WithdrawModal(discord.ui.Modal, title="Solicitar Saque"):
 # ============================================================
 # PAINEL PÚBLICO DA WALLET
 # ============================================================
-WALLET_BUTTONS = {"withdraw": ("Sacar", "💸", discord.ButtonStyle.success),
+WALLET_BUTTONS = {"withdraw": ("Sacar", "💸", discord.ButtonStyle.secondary),
                   "balance": ("Ver Saldo", "💰", discord.ButtonStyle.secondary),
                   "statement": ("Ver Extrato", "📄", discord.ButtonStyle.secondary)}
 STATEMENT_PAGE = 5

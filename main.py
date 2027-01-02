@@ -2325,38 +2325,26 @@ async def finalize_ticket(channel, actor):
 
 def log_additional_lines(tx, dispute, actor):
     """Disputa, atendente e status da log privada."""
-    def person(user_id):
-        return f"<@{user_id}> (`{user_id}`)"
-
-    winner = "Nenhuma"
-    attendants = []
+    winner, staff_id = "Nenhuma", None
     if dispute:
+        staff_id = dispute["resolved_by"] or dispute["staff_id"]
         if dispute["winner_id"]:
             role = "Comprador" if dispute["winner_id"] == tx["buyer_id"] else "Vendedor"
-            winner = f"Vencedor: {role} {person(dispute['winner_id'])}"
-        if dispute["staff_id"]:
-            attendants.append(f"<@{dispute['staff_id']}> (atendimento)")
-        if dispute["resolved_by"]:
-            attendants.append(f"<@{dispute['resolved_by']}> (resolução)")
+            winner = f"Vencedor: <@{dispute['winner_id']}> ({role})\nID: {dispute['winner_id']}"
     elif tx:
         support = payments.service.db.one(
             "SELECT staff_id FROM support_requests WHERE transaction_id=? AND staff_id IS NOT NULL"
             " ORDER BY id DESC LIMIT 1", tx["id"])
-        if support:
-            attendants.append(f"<@{support['staff_id']}>")
-    if not attendants:
-        attendants.append(actor.mention if actor else "Automático")
+        staff_id = support["staff_id"] if support else None
+    attendant = f"<@{staff_id}>" if staff_id else actor.mention if actor else "Automático"
 
     if not tx:
         status = "Sem pagamento"
-    elif tx["status"] == "released":
-        status = f"Valor repassado ao vendedor <@{tx['seller_id']}>"
-    elif tx["status"] == "refunded":
-        status = f"Valor reembolsado ao comprador <@{tx['buyer_id']}>"
     else:
-        status = "Pagamento não concluído"
+        status = {"released": "Valor liberado ao vendedor.",
+                  "refunded": "Valor reembolsado ao comprador."}.get(tx["status"], "Pagamento não concluído")
     return (f"• **Disputa:** {winner}\n"
-            f"• **Atendente:** {' e '.join(attendants)}\n"
+            f"• **Atendente:** {attendant}\n"
             f"• **Status:** {status}")
 
 

@@ -569,7 +569,7 @@ class StaffFlows(Base):
         ask = self.click(STAFF)
         await ui.finish_dispute_command(ask)
         choices = ask.response.send_message.call_args.kwargs["view"]
-        self.assertEqual([i.custom_id for i in choices.children], [f"mmpay:win_buyer:{tx}", f"mmpay:win_seller:{tx}"])
+        self.assertEqual([i.custom_id for i in choices.walk_children() if getattr(i, "custom_id", None)], [f"mmpay:win_buyer:{tx}", f"mmpay:win_seller:{tx}"])
         await ui.handle_button(self.click(STAFF), "win_buyer", tx)
         with self.assertRaisesRegex(PaymentError, "já foi finalizada"):
             await ui.handle_button(self.click(STAFF), "win_seller", tx)
@@ -579,7 +579,7 @@ class StaffFlows(Base):
         self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list[2:]], [BUYER])  # DM do reembolso
         self.assertIn("R$ 35,00", rendered(ui.send_dm.call_args.args[1]))
         self.assertLess(self.service.tx(tx)["delete_at"], ui.later(1.1))
-        self.assertTrue(any("automaticamente em 1 minuto" in s for s in self.channels[CHANNEL].screens()))
+        self.assertIn("Disputa Resolvida", self.channels[CHANNEL].screens()[-1])
         await ui.sync(tx)
         self.assertEqual(ui.send_dm.call_count, 3)
         self.assertEqual(self.service.balances(SELLER)["available_cents"], 3500)
@@ -604,6 +604,27 @@ class StaffFlows(Base):
         await ui.sync(tx)
         await ui.sync(tx)
         self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list], [BUYER])
+
+    async def test_resolved_card_wallet_and_single_credit_for_each_winner(self):
+        for action, winner, other, message in (
+                ("win_buyer", BUYER, SELLER, "reembolsado e creditado na carteira Moon Wallet do comprador"),
+                ("win_seller", SELLER, BUYER, "liberado e creditado na carteira Moon Wallet do vendedor")):
+            with self.subTest(action):
+                self.setUp()
+                tx = await self.start()
+                await self.dispute(tx, BUYER)
+                await ui.handle_button(self.click(STAFF), action, tx)
+                screen = self.channels[CHANNEL].screens()[-1]
+                self.assertIn("Disputa Resolvida", screen)
+                self.assertIn(message, screen)
+                with self.assertRaises(PaymentError):
+                    await ui.handle_button(self.click(STAFF), action, tx)
+                await ui.sync(tx)
+                self.assertEqual(self.service.wallet(winner)["available_cents"], 3500)
+                self.assertEqual(self.service.wallet(other)["available_cents"], 0)
+                self.assertEqual(sum("Disputa Resolvida" in s for s in self.channels[CHANNEL].screens()), 1)
+                self.assertEqual(self.service.db.one(
+                    "SELECT COUNT(*) n FROM wallet_transactions WHERE available_delta>0")["n"], 1)
 
     async def test_deleted_ticket_dispute_is_finished_by_code(self):
         tx = await self.start()
@@ -772,9 +793,9 @@ class Finalize(Base):
         row, text = self.service.tx(tx), self.private_log()
         for expected in (f"**Valor Total:** R$ {main.money_text(row['price_cents'] / 100)}",
                          f"**Taxa do MM:** R$ {main.money_text(row['mm_fee_cents'] / 100)}",
-                         f"Vencedor: Comprador <@{BUYER}> (`{BUYER}`)",
-                         f"<@{STAFF}> (atendimento) e <@{ADMIN}> (resolução)",
-                         f"Valor reembolsado ao comprador <@{BUYER}>"):
+                         f"Vencedor: <@{BUYER}> (Comprador)\\nID: {BUYER}",
+                         f"**Atendente:** <@{ADMIN}>\\n",
+                         "Valor reembolsado ao comprador."):
             self.assertIn(expected, text)
         self.assertNotIn("Após A Taxa", text)
 
