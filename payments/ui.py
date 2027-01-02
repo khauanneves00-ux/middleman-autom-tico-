@@ -18,6 +18,8 @@ from discord import app_commands
 import emojis_config
 import premium
 
+from collapsible import Collapsible
+
 from .db import Database
 from .money import brl, parse_cents
 from .service import PIX_KEY_TYPES, PaymentError, PaymentService
@@ -141,10 +143,12 @@ def icon(name):
     return premium.EMOJIS.get(name)
 
 
-def box(*items, colour=PURPLE, timeout=None, ref=None):
+def box(*items, colour=PURPLE, timeout=None, ref=None, mark=False):
+    """mark=True (carteira, saques e equipe) mostra o aviso de simulação e o código."""
     view = discord.ui.LayoutView(timeout=timeout)
-    header = f"-# {SIM}" + (f" · {ref}" if ref else "")
-    view.add_item(discord.ui.Container(text(header), *items, accent_colour=discord.Colour(colour)))
+    if mark:
+        items = (text(f"-# {SIM}" + (f" · {ref}" if ref else "")), *items)
+    view.add_item(discord.ui.Container(*items, accent_colour=discord.Colour(colour)))
     return view
 
 
@@ -153,12 +157,12 @@ def quote(body):
     return "\n".join(line if not line or line.startswith("* ") else f"> {line}" for line in body.split("\n"))
 
 
-def notice(title, body=None, colour=PURPLE, ref=None, buttons=(), timeout=None):
+def notice(title, body=None, colour=PURPLE, ref=None, buttons=(), timeout=None, mark=False):
     """Mensagem padrão: título curto, no máximo uma linha de descrição e os botões."""
     items = [text(f"# {title}" + (f"\n{quote(body[:3800])}" if body else ""))]
     if buttons:
         items.append(discord.ui.ActionRow(*buttons))
-    return box(*items, colour=colour, ref=ref, timeout=timeout)
+    return box(*items, colour=colour, ref=ref, timeout=timeout, mark=mark)
 
 
 def safe(value):
@@ -196,7 +200,8 @@ def delivery_view(row):
     view.add_item(discord.ui.Container(text(
         f"# {premium.title_text('protocolos')}Protocolos de Segurança\n"
         "> Para garantir a segurança da negociação e facilitar a resolução de possíveis conflitos, siga "
-        "atentamente as orientações abaixo:\n\n"
+        "atentamente as orientações abaixo:"),
+        Collapsible("Ver orientações de segurança",
         "* **Negociação:** Todas as etapas devem ocorrer exclusivamente dentro do Ticket de Middleman, garantindo o "
         "registro das informações e evitando possíveis divergências entre as partes.\n"
         "* **Comprovação da Entrega:** Registre a entrega do produto ou o fornecimento das informações de acesso. "
@@ -209,7 +214,8 @@ def delivery_view(row):
     view.add_item(discord.ui.Container(
         text(f"# {premium.title_text('andamento')}Atendimento em Andamento\n"
              "> Após a conclusão da entrega do item, selecione a opção correspondente para dar continuidade ao "
-             "atendimento:\n\n"
+             "atendimento:"),
+        Collapsible("Ver o que cada opção faz",
              "* **Liberar Dinheiro:** Confirme a conclusão da negociação para liberar o pagamento ao vendedor.\n"
              "* **Abrir Disputa:** Utilize esta opção caso ocorra alguma divergência ou problema durante a "
              "negociação.\n"
@@ -263,7 +269,8 @@ class PayButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mmpay:(?P<
 
 
 async def reply(interaction, content, **kwargs):
-    content = f"-# {SIM}\n{content}"
+    if getattr(interaction, "command", None):  # comandos de carteira e equipe; botões do ticket ficam sem aviso
+        content = f"-# {SIM}\n{content}"
     if interaction.response.is_done():
         await interaction.followup.send(content, ephemeral=True, **kwargs)
     else:
@@ -287,7 +294,7 @@ async def handle_button(interaction, action, tx_id):
         image = io.BytesIO()
         segno.make(row["pix_code"]).save(image, kind="png", scale=8, border=4)
         image.seek(0)
-        return await reply(interaction, f"QR Code de teste, não é um PIX real · {brl(row['total_cents'])}",
+        return await reply(interaction, f"QR Code · {brl(row['total_cents'])}",
                            file=discord.File(image, filename="qrcode-pix.png"))
     if action == "copy":
         if row["status"] != "pending":
@@ -318,7 +325,7 @@ async def handle_button(interaction, action, tx_id):
                            view=view)
     if action == "confirm_yes":
         service.confirm_receipt(tx_id, user)
-        await interaction.response.edit_message(content=f"-# {SIM}\nRecebimento confirmado.", view=None)
+        await interaction.response.edit_message(content="Recebimento confirmado.", view=None)
         return await sync(tx_id)
     if action == "dispute":
         if not is_party:
@@ -404,7 +411,7 @@ def release_reason(row):
     if service.db.one("SELECT 1 FROM disputes WHERE transaction_id=? AND resolution='release'", row["id"]):
         return "Análise concluída."
     if move and move["actor_id"] != row["buyer_id"]:
-        return "Entrega simulada."
+        return "A entrega foi confirmada pela equipe."
     return "O recebimento foi confirmado."
 
 
@@ -457,7 +464,7 @@ async def notify_staff(row):
         view = notice(title, f"{' '.join(f'<@&{r}>' for r in roles)}\n"
                       f"<#{row['channel_id']}> · #{row['id']} · {brl(row['seller_cents'])}\n"
                       f"<@{row['buyer_id']}> → <@{row['seller_id']}>\n**Motivo:** {safe(dispute['reason'])}",
-                      RED, row["ticket_code"])
+                      RED, row["ticket_code"], mark=True)
         await channel.send(view=view, allowed_mentions=discord.AllowedMentions(
             everyone=False, users=False, roles=[discord.Object(r) for r in roles]))
         service.db.run("UPDATE disputes SET notified=1 WHERE id=?", dispute["id"])
@@ -494,7 +501,7 @@ def wallet_view(user_id):
     items = [text(f"## Carteira\n{body}")]
     if history:
         items += [discord.ui.Separator(), text("\n".join(history))]
-    return box(*items)
+    return box(*items, mark=True)
 
 
 @app_commands.command(name="carteira", description="[SIMULAÇÃO] Consulta seu saldo e histórico de vendas.")
@@ -529,24 +536,24 @@ async def sacar(interaction: discord.Interaction, valor: str, tipo: app_commands
         try:
             row = service.request_withdrawal(quote)
         except PaymentError as exc:
-            return await click.response.edit_message(view=notice("Saque Não Registrado", str(exc), RED))
+            return await click.response.edit_message(view=notice("Saque Não Registrado", str(exc), RED, mark=True))
         await click.response.edit_message(view=withdrawal_request(
-            row["amount_cents"], WITHDRAWAL_STATUS[row["status"]], ref=f"Saque #{row['id']}"))
+            row["amount_cents"], WITHDRAWAL_STATUS[row["status"]], ref=f"Saque #{row['id']}", mark=True))
 
     async def on_cancel(click):
         view.stop()
-        await click.response.edit_message(view=notice("Saque Cancelado"))
+        await click.response.edit_message(view=notice("Saque Cancelado", mark=True))
 
     confirm.callback, cancel.callback = on_confirm, on_cancel
     await interaction.response.send_message(view=view, ephemeral=True)
 
 
 def withdrawal_request(amount_cents, status, **kwargs):
-    return notice("Solicitar Saque", f"* **Valor:** {brl(amount_cents)}\n* **Status:** {status}", **{"timeout": 120, **kwargs})
+    return notice("Solicitar Saque", f"* **Valor:** {brl(amount_cents)}\n* **Status:** {status}", **{"timeout": 120, "mark": True, **kwargs})
 
 
 def withdrawal_notice(row):
-    return notice("Saque Concluído", "Seu saque foi processado com sucesso.", PURPLE, f"Saque #{row['id']}")
+    return notice("Saque Concluído", "Seu saque foi processado com sucesso.", PURPLE, f"Saque #{row['id']}", mark=True)
 
 
 # ============================================================
