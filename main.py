@@ -2303,7 +2303,7 @@ async def close_ticket(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     error = await finalize_ticket(channel, interaction.user)
     await interaction.followup.send(
-        error or "Atendimento finalizado. Transcript arquivado na log privada e recibos enviados quando as DMs permitem.",
+        error or "Atendimento finalizado. Transcript arquivado na log privada.",
         ephemeral=True)
 
 
@@ -2349,10 +2349,6 @@ async def _finalize_ticket(channel, actor):
     receiver_id = data.get("receiver")
     item = str(data.get("item") or "Não informado")
     amount = str(data.get("amount") or "Não informado")
-    participants = []
-    for uid in (record["user_id"], payer_id, receiver_id):
-        if uid and uid not in participants:
-            participants.append(uid)
 
     # Dados dinâmicos usados somente nas duas mensagens de log.
     finished_at = datetime.now(timezone.utc)
@@ -2422,27 +2418,6 @@ async def _finalize_ticket(channel, actor):
             await public_channel.send(view=public_log_view)
         except discord.HTTPException:
             log.exception("Não foi possível publicar a log pública do atendimento %s.", ticket_code)
-
-    # Envia o recibo privado ao criador do ticket e aos participantes (mesmo formato de DM da referência).
-    receipt_lines = [
-        f"* {em('an_documento')}**Item:** {item[:900]}",
-        f"* {em('an_etiqueta')}**Valor:** {format_brl_display(amount)[:900]}",
-    ]
-    for label, uid in (("Comprador", payer_id), ("Vendedor", receiver_id)):
-        if uid:
-            member = guild.get_member(uid)
-            display = member.name if member else "Usuário Discord"
-            receipt_lines.append(f"* {em('an_usuario')}**{label}:** {discord.utils.escape_markdown(display)} (`{uid}`)")
-    receipt_view = layout(
-        md(f"# {em('an_ingresso')}Atendimento Concluído"),
-        md("\n".join(receipt_lines))
-    )
-    for uid in participants:
-        try:
-            user = guild.get_member(uid) or await bot.fetch_user(uid)
-            await user.send(view=receipt_view)
-        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-            log.info("Não foi possível enviar recibo por DM ao usuário %s.", uid)
 
     # Um pagamento pode ter sido confirmado enquanto o transcript era gerado.
     if payments.blocks_close(channel.id):
