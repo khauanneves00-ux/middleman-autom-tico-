@@ -1,4 +1,4 @@
-"""Testes do ambiente de simulação. Sem rede, sem credenciais, sem dinheiro.
+"""Testes dos pagamentos. Sem rede e sem credenciais.
 
 Rodar: python -m unittest discover -s tests
 """
@@ -18,7 +18,7 @@ import discord  # noqa: E402
 import main  # noqa: E402
 from payments import db, money, ui  # noqa: E402
 from payments.service import PaymentError, PaymentService  # noqa: E402
-from payments.simulado import SimulatedGateway  # noqa: E402
+from payments.manual import ManualGateway  # noqa: E402
 
 GUILD, CHANNEL, BUYER, SELLER, ADMIN, OTHER = 1, 100, 11, 22, 33, 44
 
@@ -36,7 +36,7 @@ def rendered(view):
 class Base(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.path = os.path.join(tempfile.mkdtemp(), "t.db")
-        self.service = PaymentService(db.Database(self.path), SimulatedGateway())
+        self.service = PaymentService(db.Database(self.path), ManualGateway())
 
     def negotiation(self, channel=CHANNEL, price=3_500, fee=200, code="MM-000001"):
         return self.service.open_negotiation(
@@ -45,7 +45,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
     def paid(self, **kwargs):
         tx = self.negotiation(**kwargs)
-        return self.service.simulate_payment(tx, ADMIN, GUILD)
+        return self.service.confirm_payment(tx, ADMIN, GUILD)
 
     def released(self, **kwargs):
         return self.service.confirm_receipt(self.paid(**kwargs)["id"], BUYER)
@@ -59,11 +59,11 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
 
 class Charges(Base):
-    def test_fake_charge_has_only_the_middleman_fee(self):
+    def test_charge_has_only_the_middleman_fee(self):
         row = self.service.tx(self.negotiation())
         self.assertEqual((row["price_cents"], row["mm_fee_cents"], row["gateway_fee_cents"], row["total_cents"],
                           row["seller_cents"], row["status"]), (3500, 200, 0, 3700, 3500, "pending"))
-        self.assertEqual(row["pix_code"], f"PIX-SIMULACAO-MM-000001-VALOR-3700-N{row['id']}")
+        self.assertEqual(row["pix_code"], f"MM-000001-3700-{row['id']}")
 
     def test_code_is_unique_and_no_gateway_limit(self):
         first = self.service.tx(self.negotiation())
@@ -86,13 +86,13 @@ class PaymentAndDelivery(Base):
         self.assertEqual((row["status"], self.wallet()["pending_cents"], self.wallet()["available_cents"]),
                          ("paid", 3500, 0))
         with self.assertRaisesRegex(PaymentError, "não está aguardando pagamento"):
-            self.service.simulate_payment(row["id"], ADMIN, GUILD)
+            self.service.confirm_payment(row["id"], ADMIN, GUILD)
         self.assertEqual(len(self.service.statement(SELLER)), 1)
 
     def test_no_release_before_payment(self):
         tx = self.negotiation()
         for call in (lambda: self.service.confirm_receipt(tx, BUYER),
-                     lambda: self.service.simulate_delivery(tx, ADMIN, GUILD)):
+                     lambda: self.service.confirm_delivery(tx, ADMIN, GUILD)):
             with self.assertRaises(PaymentError):
                 call()
         self.assertEqual(self.wallet()["available_cents"], 0)
@@ -105,7 +105,7 @@ class PaymentAndDelivery(Base):
         self.service.mark_delivered(row["id"], SELLER)
         self.service.confirm_receipt(row["id"], BUYER)
         for call in (lambda: self.service.confirm_receipt(row["id"], BUYER),
-                     lambda: self.service.simulate_delivery(row["id"], ADMIN, GUILD)):
+                     lambda: self.service.confirm_delivery(row["id"], ADMIN, GUILD)):
             with self.assertRaises(PaymentError):
                 call()
         wallet = self.wallet()
@@ -117,7 +117,7 @@ class PaymentAndDelivery(Base):
         with self.assertRaisesRegex(PaymentError, "disputa"):
             self.service.confirm_receipt(row["id"], BUYER)
         with self.assertRaisesRegex(PaymentError, "disputa"):
-            self.service.simulate_delivery(row["id"], ADMIN, GUILD)
+            self.service.confirm_delivery(row["id"], ADMIN, GUILD)
         with self.assertRaisesRegex(PaymentError, "participa"):
             self.service.resolve(row["id"], "release", SELLER, "eu mesmo", GUILD)
         self.service.resolve(row["id"], "release", ADMIN, "produto entregue", GUILD)
@@ -125,19 +125,19 @@ class PaymentAndDelivery(Base):
 
     def test_refund_once_and_never_after_release(self):
         row = self.paid()
-        self.service.simulate_refund(row["id"], ADMIN, GUILD)
+        self.service.refund(row["id"], ADMIN, GUILD)
         with self.assertRaises(PaymentError):
-            self.service.simulate_refund(row["id"], ADMIN, GUILD)
+            self.service.refund(row["id"], ADMIN, GUILD)
         self.assertEqual((self.wallet()["pending_cents"], self.wallet()["available_cents"]), (0, 0))
         other = self.released(channel=101, code="MM-000002")
         with self.assertRaises(PaymentError):
-            self.service.simulate_refund(other["id"], ADMIN, GUILD)
+            self.service.refund(other["id"], ADMIN, GUILD)
         self.assertEqual(self.wallet()["available_cents"], 3500)
 
     def test_other_guild_cannot_touch(self):
         tx = self.negotiation()
         with self.assertRaises(PaymentError):
-            self.service.simulate_payment(tx, ADMIN, 999)
+            self.service.confirm_payment(tx, ADMIN, 999)
         with self.assertRaises(PaymentError):
             self.service.find(999, "MM-000001")
 
@@ -148,9 +148,9 @@ class Withdrawals(Base):
         row = self.withdraw(3500)
         self.assertEqual((row["status"], row["fee_cents"], row["debit_cents"]), ("pending", 0, 3500))
         self.assertEqual((self.wallet()["available_cents"], self.wallet()["withdrawing_cents"]), (0, 3500))
-        self.assertEqual(self.service.simulate_withdrawal(row["id"], ADMIN, GUILD)["status"], "paid")
+        self.assertEqual(self.service.complete_withdrawal(row["id"], ADMIN, GUILD)["status"], "paid")
         with self.assertRaises(PaymentError):
-            self.service.simulate_withdrawal(row["id"], ADMIN, GUILD)
+            self.service.complete_withdrawal(row["id"], ADMIN, GUILD)
         self.assertEqual((self.wallet()["withdrawing_cents"], self.wallet()["withdrawn_cents"]), (0, 3500))
         self.assertEqual([e["kind"] for e in reversed(self.service.statement(SELLER))],
                          ["payment_reserved", "released", "withdraw_reserved", "withdraw_paid"])
@@ -274,20 +274,20 @@ class DiscordAndBot(Base):
         self.assertIn("**Valor Total:** R$ 35,00", posted[-2])
         self.assertIn("Pagamento do Middleman", posted[-1])
 
-    async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
+    async def test_screens_are_short_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())
         charge = rendered(ui.charge_view(row))
         for part in ("# Pagamento do Middleman", "**Status:** Pendente", "QR Code", "Copiar PIX", "Verificar Pagamento"):
             self.assertIn(part, charge)
         for removed in ("Pagador", "Recebedor"):
             self.assertNotIn(removed, charge)
-        approved = rendered(ui.charge_view(self.service.simulate_payment(row["id"], ADMIN, GUILD)))
+        approved = rendered(ui.charge_view(self.service.confirm_payment(row["id"], ADMIN, GUILD)))
         self.assertIn("**Status:** Pago", approved)
         self.assertNotIn("QR Code", approved)
         screens = [charge, approved, rendered(ui.andamento_view(row)), rendered(ui.wallet_view(SELLER)),
                    ]
         request = rendered(ui.withdrawal_request(100))
-        for hidden in (ui.SIM, "Status", "Saque #"):
+        for hidden in ("Status", "Saque #"):
             self.assertNotIn(hidden, request)
         top, container = ui.success_view(row).to_components()
         self.assertEqual(top["content"], f"<@{BUYER}> <@{SELLER}>")
@@ -298,17 +298,17 @@ class DiscordAndBot(Base):
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
         ticket = [charge, approved, rendered(ui.andamento_view(row))]
         for screen in ticket:
-            for hidden in (ui.SIM, "MM-000001"):
+            for hidden in ("MM-000001",):
                 self.assertNotIn(hidden, screen)
         for screen in screens:
-            if screen not in ticket:
-                self.assertIn(ui.SIM, screen)
+            for word in ("SIMULAÇÃO", "fictíci"):
+                self.assertNotIn(word, screen)
             for forbidden in ("Gateway:", "Taxa Da Gateway", "Taxa de saque", "RZMPay"):
                 self.assertNotIn(forbidden, screen)
 
     async def test_buttons(self):
         tx = self.negotiation()
-        for action, expected in (("copy", "PIX-SIMULACAO"), ("qr", "QR Code ·"), ("check", "Pendente")):
+        for action, expected in (("copy", "ainda não está disponível"), ("qr", "ainda não está disponível"), ("check", "Pendente")):
             interaction = self.interaction(BUYER)
             await ui.handle_button(interaction, action, tx)
             self.assertIn(expected, self.answer(interaction))
@@ -319,31 +319,31 @@ class DiscordAndBot(Base):
 
     async def test_commands_require_admin(self):
         self.negotiation()
-        for command in (ui.simular_pagamento, ui.simular_entrega, ui.simular_reembolso, ui.simular_saque,
+        for command in (ui.confirmar_pagamento, ui.confirmar_entrega, ui.reembolsar, ui.confirmar_saque,
                         ui.consultar_transacao):
             self.assertIn("permissão", await self.command(command, "1", user=BUYER, admin=False))
         self.assertEqual(self.service.tx(1)["status"], "pending")
 
-    async def test_simulate_payment_without_id_uses_the_ticket(self):
+    async def test_confirm_payment_without_id_uses_the_ticket(self):
         tx = self.negotiation()
         self.sent.side_effect = [SimpleNamespace(id=n) for n in range(555, 565)]
-        self.assertIn("aprovado", await self.command(ui.simular_pagamento, None))
+        self.assertIn("aprovado", await self.command(ui.confirmar_pagamento, None))
         self.assertEqual(self.service.tx(tx)["status"], "paid")
 
     async def test_complete_flow(self):
         tx = self.negotiation()
         self.sent.side_effect = [SimpleNamespace(id=n) for n in range(555, 565)]
         await ui.sync(tx)
-        self.assertIn("aprovado", await self.command(ui.simular_pagamento, "MM-000001"))
+        self.assertIn("aprovado", await self.command(ui.confirmar_pagamento, "MM-000001"))
         self.assertTrue(self.edit.called)  # painel original atualizado
-        self.assertIn("aguardando", await self.command(ui.simular_pagamento, str(tx)))
+        self.assertIn("aguardando", await self.command(ui.confirmar_pagamento, str(tx)))
         confirm = self.interaction(BUYER)
         await ui.handle_button(confirm, "confirm_yes", tx)
         self.assertEqual(self.dm.call_args.args[0], SELLER)
         self.assertIsNotNone(self.service.tx(tx)["delete_at"])
         row = self.withdraw(3500)
-        self.assertIn("avisado", await self.command(ui.simular_saque, str(row["id"])))
-        self.assertIn("não está pendente", await self.command(ui.simular_saque, str(row["id"])))
+        self.assertIn("avisado", await self.command(ui.confirmar_saque, str(row["id"])))
+        self.assertIn("não está pendente", await self.command(ui.confirmar_saque, str(row["id"])))
         self.assertIn("MM-000001", await self.command(ui.consultar_transacao, f"#{tx}"))
         self.assertEqual(self.wallet()["withdrawn_cents"], 3500)
         posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
@@ -367,10 +367,10 @@ class DiscordAndBot(Base):
             await ui.setup(bot, ui.core, main_db)
         bot._payments_task.cancel()
         bot._payments_delete_task.cancel()
-        self.assertTrue(ui.service.db.path.endswith("intermediacao-simulacao.db"))
+        self.assertTrue(ui.service.db.path.endswith("intermediacao-pagamentos.db"))
         self.assertTrue(ui.enabled(GUILD))
         names = {call.args[0].name for call in bot.tree.add_command.call_args_list}
-        self.assertEqual(names, {"simular_pagamento", "simular_entrega", "simular_saque", "simular_reembolso",
+        self.assertEqual(names, {"confirmar_pagamento", "confirmar_entrega", "confirmar_saque", "reembolsar",
                                  "consultar_transacao", "carteira", "sacar"})
 
 
@@ -526,7 +526,7 @@ class StaffFlows(Base):
             self.assertIn("Negociação em Disputa!", rendered(click.response.send_message.call_args.kwargs["view"]))
         self.assertIsNone(self.service.db.one("SELECT 1 FROM support_requests"))
         with self.assertRaisesRegex(PaymentError, "finalizar disputa"):
-            self.service.simulate_refund(tx, ADMIN, GUILD)
+            self.service.refund(tx, ADMIN, GUILD)
         card = self.channels[DISPUTES].screens()[-1]  # antes dele vai a menção, em mensagem separada
         for part in ("Solicitação de Disputa", "Informações do Middleman", "Detalhes da Disputa", "`MM-000001`",
                      f"<@{BUYER}>", "O item não foi entregue.", "Aguardando a equipe", "Assumir Disputa",
@@ -569,7 +569,7 @@ class StaffFlows(Base):
         ask = self.click(STAFF)
         await ui.finish_dispute_command(ask)
         choices = ask.response.send_message.call_args.kwargs["view"]
-        self.assertEqual([i.custom_id for i in choices.walk_children() if getattr(i, "custom_id", None)], [f"mmpay:win_buyer:{tx}", f"mmpay:win_seller:{tx}"])
+        self.assertEqual([i.custom_id for i in choices.walk_children() if getattr(i, "custom_id", None)], [f"mmpay:win_buyer:{tx}", f"mmpay:win_seller:{tx}", f"mmpay:win_both:{tx}"])
         await ui.handle_button(self.click(STAFF), "win_buyer", tx)
         with self.assertRaisesRegex(PaymentError, "já foi finalizada"):
             await ui.handle_button(self.click(STAFF), "win_seller", tx)
@@ -599,7 +599,7 @@ class StaffFlows(Base):
 
     async def test_refund_dm_goes_out_even_without_the_ticket(self):
         tx = await self.start()
-        self.service.simulate_refund(tx, ADMIN, GUILD)
+        self.service.refund(tx, ADMIN, GUILD)
         del self.channels[CHANNEL]
         await ui.sync(tx)
         await ui.sync(tx)
@@ -625,6 +625,28 @@ class StaffFlows(Base):
                 self.assertEqual(sum("Disputa Resolvida" in s for s in self.channels[CHANNEL].screens()), 1)
                 self.assertEqual(self.service.db.one(
                     "SELECT COUNT(*) n FROM wallet_transactions WHERE available_delta>0")["n"], 1)
+
+    async def test_both_split_the_held_value_once(self):
+        for price, buyer_half, seller_half in ((5000, 2500, 2500), (3501, 1751, 1750), (1, 1, 0)):
+            with self.subTest(price):
+                self.setUp()
+                tx = await self.start()
+                self.service.db.run("UPDATE transactions SET price_cents=?, seller_cents=? WHERE id=?", price, price, tx)
+                self.service.db.run("UPDATE wallets SET pending_cents=?", price)
+                await self.dispute(tx)
+                await ui.handle_button(self.click(STAFF), "win_both", tx)
+                for action in ("win_both", "win_buyer", "win_seller"):
+                    with self.assertRaisesRegex(PaymentError, "já foi finalizada"):
+                        await ui.handle_button(self.click(STAFF), action, tx)
+                await ui.sync(tx)
+                self.assertEqual((self.service.wallet(BUYER)["available_cents"],
+                                  self.service.wallet(SELLER)["available_cents"],
+                                  self.service.wallet(SELLER)["pending_cents"]), (buyer_half, seller_half, 0))
+                self.assertEqual(self.service.tx(tx)["status"], "split")
+                row = self.service.db.one("SELECT * FROM disputes")
+                self.assertEqual((row["resolution"], row["amount_cents"]), ("split", price))
+                self.assertIn("dividido igualmente", self.channels[CHANNEL].screens()[-1])
+                self.assertIsNotNone(self.service.tx(tx)["delete_at"])
 
     async def test_deleted_ticket_dispute_is_finished_by_code(self):
         tx = await self.start()
@@ -701,7 +723,7 @@ class WalletPanel(StaffFlows):
         self.released()
         for _ in range(6):
             row = self.withdraw(100)
-            self.service.simulate_withdrawal(row["id"], ADMIN, GUILD)
+            self.service.complete_withdrawal(row["id"], ADMIN, GUILD)
         call = self.click(SELLER)
         await ui.handle_wallet(call, "balance")
         call.response.send_message.assert_awaited_once_with("Seu saldo atualmente é **R$ 29,00**.", ephemeral=True)

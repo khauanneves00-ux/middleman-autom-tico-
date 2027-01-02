@@ -1,4 +1,4 @@
-"""Regras financeiras do AMBIENTE DE SIMULAÇÃO, sem nada de Discord e sem chamadas externas.
+"""Regras financeiras, sem nada de Discord e sem chamadas externas.
 
 A única taxa é a do Middleman, paga pelo comprador. O vendedor recebe o valor do produto e
 saca sem desconto. Saldos só mudam por db.move(), sempre com um lançamento no histórico.
@@ -75,7 +75,7 @@ class PaymentService:
 
     # ---------- cobrança ----------
     def open_negotiation(self, *, guild_id, channel_id, ticket_code, buyer_id, seller_id, product, price_cents, mm_fee_cents):
-        """Grava a negociação confirmada pelos dois lados e já gera o PIX fictício. Retorna o id."""
+        """Grava a negociação confirmada pelos dois lados e já gera o código da cobrança. Retorna o id."""
         if buyer_id == seller_id:
             raise PaymentError("O comprador e o vendedor precisam ser pessoas diferentes.")
         if price_cents <= 0 or mm_fee_cents < 0:
@@ -95,14 +95,14 @@ class PaymentService:
             update(conn, "transactions", tx_id, pix_code=self.gateway.pix_code(ticket_code, tx_id, total))
         return tx_id
 
-    def simulate_payment(self, tx_id, admin_id, guild_id):
+    def confirm_payment(self, tx_id, admin_id, guild_id):
         with self.db.tx() as conn:
             row = self._row(conn, tx_id, guild_id)
             if row["status"] != "pending" or row["paid_at"]:
                 raise PaymentError("Esta negociação não está aguardando pagamento.")
             update(conn, "transactions", tx_id, status="paid", paid_at=now(), net_cents=row["total_cents"])
             move(conn, row["seller_id"], "payment_reserved", "transaction", tx_id, pending=row["seller_cents"],
-                 actor=admin_id, note="pagamento simulado")
+                 actor=admin_id, note="pagamento confirmado pela equipe")
         return self.tx(tx_id)
 
     def _row(self, conn, tx_id, guild_id):
@@ -148,11 +148,11 @@ class PaymentService:
             self._confirm(conn, row, actor_id, "comprador confirmou o recebimento")
         return self.tx(tx_id)
 
-    def simulate_delivery(self, tx_id, admin_id, guild_id):
-        """Comando de teste: mesmas regras do botão, registrando qual administrador simulou."""
+    def confirm_delivery(self, tx_id, admin_id, guild_id):
+        """Mesmas regras do botão, registrando qual administrador confirmou."""
         with self.db.tx() as conn:
             row = self._row(conn, tx_id, guild_id)
-            self._confirm(conn, row, admin_id, "entrega simulada por administrador")
+            self._confirm(conn, row, admin_id, "entrega confirmada por administrador")
         return self.tx(tx_id)
 
     def _confirm(self, conn, row, actor, note):
@@ -185,16 +185,16 @@ class PaymentService:
         return dispute
 
     def resolve(self, tx_id, decision, admin_id, note, guild_id):
-        """Decisão administrativa de uma disputa: 'release' ou 'refund'."""
-        if decision not in ("release", "refund"):
+        """Decisão administrativa de uma disputa: 'release', 'refund' ou 'split'."""
+        if decision not in ("release", "refund", "split"):
             raise PaymentError("Decisão inválida.")
         return self._decide(tx_id, decision, admin_id, note, guild_id, ("disputed",))
 
-    def simulate_refund(self, tx_id, admin_id, guild_id):
+    def refund(self, tx_id, admin_id, guild_id):
         """Reembolso enquanto o valor ainda está reservado. Disputa aberta só se encerra por /finalizar disputa."""
         if self._row_status(tx_id, guild_id) == "disputed":
             raise PaymentError("A negociação está em disputa; use /finalizar disputa.")
-        return self._decide(tx_id, "refund", admin_id, "reembolso simulado", guild_id, ("paid", "delivered"))
+        return self._decide(tx_id, "refund", admin_id, "reembolso feito pela equipe", guild_id, ("paid", "delivered"))
 
     def _row_status(self, tx_id, guild_id):
         row = self.db.one("SELECT status FROM transactions WHERE id=? AND guild_id=?", tx_id, guild_id)
@@ -210,20 +210,34 @@ class PaymentService:
                 raise PaymentError("Quem participa da negociação não pode decidir sobre ela.")
             if decision == "release":
                 self._release(conn, row, admin_id, f"decisão administrativa: {note}")
+            elif decision == "split":
+                self._split(conn, row, admin_id, note)
             else:  # o comprador recebe o valor do item; a taxa do Middleman não é devolvida
                 move(conn, row["seller_id"], "refunded", "transaction", tx_id,
                      pending=-row["seller_cents"], actor=admin_id, note=note)
                 move(conn, row["buyer_id"], "refund_received", "transaction", tx_id,
                      available=row["price_cents"], received=row["price_cents"], actor=admin_id, note=note)
                 update(conn, "transactions", tx_id, status="refunded", problem=note[:300])
-            winner, amount = ((row["seller_id"], row["seller_cents"]) if decision == "release"
-                              else (row["buyer_id"], row["price_cents"]))
+            winner, amount = {"release": (row["seller_id"], row["seller_cents"]),
+                              "refund": (row["buyer_id"], row["price_cents"]),
+                              "split": (None, row["seller_cents"])}[decision]
             conn.execute("UPDATE disputes SET status='resolved', resolution=?, resolved_by=?, note=?, resolved_at=?,"
                          " winner_id=?, amount_cents=? WHERE transaction_id=? AND status='open'",
                          (decision, admin_id, note, now(), winner, amount, tx_id))
             self.audit(row["guild_id"], row["channel_id"], admin_id, "disputa_resolvida" if row["status"] == "disputed"
                        else "decisao_administrativa", f"{decision} {brl(amount)}", conn)
         return self.tx(tx_id)
+
+    def _split(self, conn, row, actor, note):
+        """Divide o valor retido (sem a taxa). Centavo que sobra vai para o comprador, que fez o pagamento."""
+        held = row["seller_cents"]
+        seller_half = held // 2
+        buyer_half = held - seller_half
+        move(conn, row["seller_id"], "released", "transaction", row["id"], pending=-held,
+             available=seller_half, received=seller_half, actor=actor, note=note)
+        move(conn, row["buyer_id"], "refund_received", "transaction", row["id"],
+             available=buyer_half, received=buyer_half, actor=actor, note=note)
+        update(conn, "transactions", row["id"], status="split", released_at=now(), problem=note[:300])
 
     # ---------- saques ----------
     def quote_withdrawal(self, guild_id, user_id, amount_cents, pix_key, pix_key_type):
@@ -240,7 +254,7 @@ class PaymentService:
                 "amount_cents": amount_cents, "pix_key": pix_key.strip(), "pix_key_type": pix_key_type}
 
     def request_withdrawal(self, quote):
-        """Reserva o valor. Fica aguardando até um administrador usar /simular_saque."""
+        """Reserva o valor. Fica aguardando até um administrador usar /confirmar_saque."""
         amount, user = quote["amount_cents"], quote["user_id"]
         try:
             with self.db.tx() as conn:
@@ -259,7 +273,7 @@ class PaymentService:
             raise PaymentError("Você já tem um saque em andamento. Aguarde a conclusão dele.") from None
         return self.db.one("SELECT * FROM withdrawals WHERE id=?", wd_id)
 
-    def simulate_withdrawal(self, wd_id, admin_id, guild_id):
+    def complete_withdrawal(self, wd_id, admin_id, guild_id):
         with self.db.tx() as conn:
             row = conn.execute("SELECT * FROM withdrawals WHERE id=? AND guild_id=?", (wd_id, guild_id)).fetchone()
             if not row:
@@ -270,7 +284,7 @@ class PaymentService:
                 raise PaymentError("A carteira deste usuário está bloqueada por uma disputa aberta.")
             amount = row["debit_cents"]
             move(conn, row["user_id"], "withdraw_paid", "withdrawal", wd_id, withdrawing=-amount, withdrawn=amount,
-                 actor=admin_id, note="saque simulado")
+                 actor=admin_id, note="saque concluído pela equipe")
             update(conn, "withdrawals", wd_id, status="paid")
         return self.db.one("SELECT * FROM withdrawals WHERE id=?", wd_id)
 

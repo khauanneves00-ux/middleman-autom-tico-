@@ -28,6 +28,7 @@ TITULOS = {
     "reembolso": "mm_reembolso",
     "suporte_assumido": "mm_suporte",
     "disputa_resolvida": "mm_info_mm",
+    "atencao": "mm_alerta",
 }
 
 BOTOES = {
@@ -39,8 +40,9 @@ BOTOES = {
     "copiar_pix": "mm_pix",
     "verificar_pagamento": "mm_verificar",
     "liberar": "pp_confirmar",
-    "disputa": "ic_cancelar",
-    "suporte": "mm_ajuda",
+    "disputa": "mm_luvas",
+    "suporte": "mm_suporte",
+    "ambos": "mm_ambos",
     "adicionar_id": "mm_adicionar_id",
     "sacar": "mm_saque",
     "saldo": "mm_saldo",

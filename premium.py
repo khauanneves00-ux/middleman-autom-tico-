@@ -34,7 +34,7 @@ MOON = tuple(f"mm_{n}" for n in (
     "pix", "verificar", "pago", "disputa", "assumida", "wallet",
     "sacar", "saldo", "extrato", "reembolso", "sino", "megafone",
     "estrela", "bloqueio", "seguranca", "cancelar", "ajuda", "grafico",
-    "saque", "suporte", "cifrao", "carrinho"))
+    "saque", "suporte", "cifrao", "carrinho", "luvas", "alerta", "ambos"))
 MOON_DIR = os.path.join(os.path.dirname(__file__), "assets", "moon")
 # telas que já tinham ícone de comunicado, estatística ou cancelamento
 MOON_ALIASES = {"an_megafone": "megafone", "an_megafone_on": "megafone", "an_grafico": "grafico",

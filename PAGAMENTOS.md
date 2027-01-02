@@ -1,16 +1,16 @@
-# Pagamentos: AMBIENTE DE SIMULAÇÃO
+# Pagamentos: confirmação manual pela equipe
 
-Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX, não saca e não chama a RZMPay. Não precisa de credenciais.
+Não há gateway de pagamento. O bot **não gera PIX pagável, não recebe e não envia dinheiro**: ele registra saldos. A equipe recebe o pagamento por fora, confere que o valor entrou e só então usa `/confirmar_pagamento`. Saques também são pagos por fora e depois marcados com `/confirmar_saque`.
 
-## Fluxo de teste
+## Fluxo
 
 1. Abra um ticket, defina comprador, vendedor, item e valor. Os dois clicam em **Confirmar** (não há cancelar).
 2. O ticket é limpo e, 5 segundos depois, saem **Informações do Middleman** e o pagamento.
-3. Um administrador usa `/simular_pagamento` dentro do ticket. Fora dele, informe `id:` (número da transação ou código do ticket).
+3. Um administrador confere o recebimento e usa `/confirmar_pagamento` dentro do ticket. Fora dele, informe `id:` (número da transação ou código do ticket).
 4. Saem, com 3 segundos de intervalo: pagamento confirmado, Protocolos de Segurança e Atendimento em Andamento.
 5. O comprador clica em **Liberar Dinheiro**. O saldo entra na carteira do vendedor e o ticket é excluído em 5 minutos.
 6. O vendedor usa o painel da Wallet (ou `/carteira`) e pede o saque.
-7. Um administrador usa `/simular_saque id:<número da solicitação>`.
+7. Um administrador envia o PIX e usa `/confirmar_saque id:<número da solicitação>`.
 
 ## Painel da Wallet
 
@@ -20,7 +20,7 @@ Defina o canal em `/painel middleman` > Configurações > Disputas E Suporte. O 
 
 - Canais da equipe: `/painel middleman` > Configurações > Disputas E Suporte. Sem canal, o aviso vai para a log privada.
 - Uma disputa aberta bloqueia os saques do comprador e do vendedor, sem mover saldo.
-- A equipe finaliza somente por `/finalizar disputa` dentro do ticket (se o canal foi apagado, `/finalizar disputa ticket:MM-000001`). Comprador vencedor recebe o valor do item (a taxa não é devolvida); vendedor vencedor recebe o valor do item.
+- A equipe finaliza somente por `/finalizar disputa` dentro do ticket (se o canal foi apagado, `/finalizar disputa ticket:MM-000001`). Comprador vencedor recebe o valor do item (a taxa não é devolvida); vendedor vencedor recebe o valor do item; **Ambos** divide o valor do item (sem a taxa) meio a meio, e o centavo que sobrar vai para o comprador.
 - Quem participa da negociação não pode assumir nem decidir.
 
 ## Encerramento
@@ -31,10 +31,10 @@ Defina o canal em `/painel middleman` > Configurações > Disputas E Suporte. O 
 
 | Comando | ID | O que faz |
 |---|---|---|
-| `/simular_pagamento` | negociação | Aprova o pagamento |
-| `/simular_entrega` | negociação | Confirma o recebimento no lugar do comprador |
-| `/simular_reembolso` | negociação | Devolve o valor do item (sem a taxa) à carteira do comprador enquanto o valor não foi liberado |
-| `/simular_saque` | saque | Conclui o saque e avisa o usuário |
+| `/confirmar_pagamento` | negociação | Confirma o pagamento recebido |
+| `/confirmar_entrega` | negociação | Confirma o recebimento no lugar do comprador |
+| `/reembolsar` | negociação | Devolve o valor do item (sem a taxa) à carteira do comprador enquanto o valor não foi liberado |
+| `/confirmar_saque` | saque | Marca o saque como pago (depois de enviar o PIX) e avisa o usuário |
 | `/consultar_transacao` | negociação | Mostra dados, estado, movimentações e disputas |
 
 O ID da negociação é o número da transação (`3`) ou o código do ticket (`MM-000001`).
@@ -47,11 +47,11 @@ A única taxa é a do Middleman (`/painel` > Configurações > Valores E Taxas),
 
 | Variável | Para quê |
 |---|---|
-| `PAYMENTS_GUILD_ID` | Limitar a simulação a um servidor. Sem ela, vale em todos. |
+| `PAYMENTS_GUILD_ID` | Limitar os pagamentos a um servidor. Sem ela, vale em todos. |
 | `DATABASE_PATH` | Banco principal do bot |
-| `SIMULATION_DATABASE_PATH` | Banco da simulação. Padrão: `intermediacao-simulacao.db` ao lado do principal |
+| `PAYMENTS_DATABASE_PATH` | Banco financeiro. Padrão: `intermediacao-pagamentos.db` ao lado do principal |
 
-O saldo fictício fica em um banco separado, para nunca virar saldo real numa integração futura. Na hospedagem, use disco persistente.
+Os saldos ficam em um banco separado. Na hospedagem, use disco persistente.
 
 ## Rodar e testar
 
@@ -61,8 +61,8 @@ python main.py
 python -m unittest discover -s tests
 ```
 
-## Integração real no futuro
+## Integração com gateway no futuro
 
-- `payments/simulado.py` é o ponto que gera a cobrança. `payments/rzmpay.py` (cliente da API) e `payments/webhook.py` (assinatura) estão guardados, sem uso.
+- `payments/manual.py` é o ponto que gera a cobrança. `payments/rzmpay.py` (cliente da API) e `payments/webhook.py` (assinatura) estão guardados, sem uso.
 - A lógica real completa (webhook, reconciliação, MED, saques pela API) está no commit `e8aead3` deste repositório.
 - Uma integração real também precisa decidir quem paga a tarifa da gateway, que hoje não existe no sistema.
