@@ -4,12 +4,24 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 
 ## Fluxo de teste
 
-1. Abra um ticket, defina comprador, vendedor, produto e valor. Os dois confirmam.
-2. O painel **Pagamento** aparece com um PIX fictício (`PIX-SIMULACAO-...`).
-3. Um administrador usa `/simular_pagamento id:MM-000001`.
-4. O comprador clica em **Liberar Dinheiro**.
-5. O vendedor confere em `/carteira` e pede `/sacar`.
-6. Um administrador usa `/simular_saque id:<número da solicitação>`.
+1. Abra um ticket, defina comprador, vendedor, item e valor. Os dois clicam em **Confirmar** (não há cancelar).
+2. O ticket é limpo e, 5 segundos depois, saem **Informações do Middleman** e o pagamento.
+3. Um administrador usa `/simular_pagamento id:1` (número da transação ou código do ticket, que aparece na log privada).
+4. Saem, com 3 segundos de intervalo: pagamento confirmado, Protocolos de Segurança e Atendimento em Andamento.
+5. O comprador clica em **Liberar Dinheiro**. O saldo entra na carteira do vendedor e o ticket é excluído em 5 minutos.
+6. O vendedor usa `/painel wallet` (ou `/carteira`) e pede o saque.
+7. Um administrador usa `/simular_saque id:<número da solicitação>`.
+
+## Disputas e suporte
+
+- Canais da equipe: `/painel middleman` > Configurações > Disputas E Suporte. Sem canal, o aviso vai para a log privada.
+- Uma disputa aberta bloqueia os saques do comprador e do vendedor, sem mover saldo.
+- A equipe finaliza pelo botão **Finalizar Disputa** no ticket. Comprador vencedor recebe o total pago (com a taxa); vendedor vencedor recebe o valor do item.
+- Quem participa da negociação não pode assumir nem decidir.
+
+## Encerramento
+
+`/finalizar ticket` (somente equipe). Com dinheiro retido ou disputa aberta o ticket não fecha. A exclusão automática exige o canal de log privada.
 
 ## Comandos de administrador
 
@@ -17,11 +29,11 @@ Nenhum dinheiro real é movimentado. O bot não cria cobranças, não envia PIX,
 |---|---|---|
 | `/simular_pagamento` | negociação | Aprova o pagamento |
 | `/simular_entrega` | negociação | Confirma o recebimento no lugar do comprador |
-| `/simular_reembolso` | negociação | Reembolsa enquanto o valor não foi liberado |
+| `/simular_reembolso` | negociação | Devolve o total à carteira do comprador enquanto o valor não foi liberado |
 | `/simular_saque` | saque | Conclui o saque e avisa o usuário |
 | `/consultar_transacao` | negociação | Mostra dados, estado, movimentações e disputas |
 
-O ID da negociação é o número da transação (`3`) ou o código do ticket (`MM-000001`). Quem participa da negociação não pode reembolsá-la nem decidir a disputa dela.
+O ID da negociação é o número da transação (`3`) ou o código do ticket (`MM-000001`).
 
 ## Taxas
 

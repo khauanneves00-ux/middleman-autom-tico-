@@ -182,7 +182,12 @@ class DiscordAndBot(Base):
         main.init_database()
         ui.service, ui.guild_id_enabled, ui.bot = self.service, 0, main.bot
         ui.core = {name: getattr(main, name) for name in (
-            "get_config", "get_ticket", "is_admin_member", "role_ids_to_list", "calculate_middleman_fee")}
+            "get_config", "get_ticket", "is_admin_member", "is_staff_member", "role_ids_to_list",
+            "calculate_middleman_fee")}
+        ui.core["finalize_ticket"] = mock.AsyncMock(return_value=True)
+        patcher = mock.patch.object(ui, "STEP_DELAY", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.sent = mock.AsyncMock(return_value=SimpleNamespace(id=555))
         self.edit = mock.AsyncMock()
         self.channel = SimpleNamespace(
@@ -235,48 +240,39 @@ class DiscordAndBot(Base):
         data["summary_message"] = summary
         data["stage_messages"] = {1: summary, 2: original}
         data["workflow_message"] = original
-        self.sent.side_effect = [message(3), message(5), message(4)]
+        self.channel.purge = mock.AsyncMock(side_effect=lambda **_: deleted.append("purge"))
+        pause = mock.AsyncMock(side_effect=lambda seconds: deleted.append(seconds))
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
                 mock.patch.object(main, "mark_ticket_activity"), mock.patch.object(main, "send_log", mock.AsyncMock()), \
+                mock.patch.object(main.asyncio, "sleep", pause), \
                 mock.patch.object(main, "get_ticket", return_value={"guild_id": GUILD}):
-            confirm = main.WorkflowActionButton(CHANNEL, "confirm_attendance", "Confirmar")
-            cancel = main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar")
+            view = main.confirmation_layout(CHANNEL)
+            buttons = [i for i in view.walk_children() if isinstance(i, discord.ui.Button)]
+            self.assertEqual([b.label for b in buttons], ["Confirmar"])  # não existe cancelar
 
-            async def click(button, user):
+            async def click(user):
                 interaction = self.interaction(user)
                 interaction.message = original
                 before = self.sent.await_count
-                await button.callback(interaction)
+                await buttons[0].callback(interaction)
                 interaction.response.edit_message.assert_not_called()
-                if self.sent.await_count > before:  # mensagem solta no canal, não uma resposta
-                    interaction.response.send_message.assert_not_called()
-                    call = self.sent.call_args_list[before]
-                    self.assertEqual(list(call.kwargs), ["view"])
-                    return rendered(call.kwargs["view"])
+                if self.sent.await_count > before:
+                    return rendered(self.sent.call_args_list[before].kwargs["view"])
                 return interaction.response.send_message.call_args.args[0]
 
-            self.assertIn(f"<@{BUYER}> confirmou com sucesso a solicitação do Middleman.",
-                          await click(confirm, BUYER))
+            self.assertEqual(await click(OTHER), "Somente o comprador e o vendedor podem confirmar.")
+            self.assertIn(f"<@{BUYER}> confirmou com sucesso", await click(BUYER))
             self.assertIsNone(self.service.current(CHANNEL))
-            self.assertEqual(await click(confirm, BUYER), "Sua confirmação já foi registrada.")
-            self.assertEqual(await click(cancel, BUYER), "Sua confirmação já foi registrada.")
-            self.assertIn("Solicitação Confirmada", await click(confirm, SELLER))
-            self.assertEqual(await click(cancel, SELLER), "A negociação já foi confirmada.")
+            self.assertEqual(await click(BUYER), "Sua confirmação já foi registrada.")
+            self.assertIn("Solicitação Confirmada", await click(SELLER))
+            self.assertEqual(await click(SELLER), "A negociação já foi confirmada.")
         row = self.service.current(CHANNEL)
-        self.assertEqual((row["status"], row["price_cents"], row["message_id"]), ("pending", 3500, 4))
-        self.assertEqual(deleted, [1])  # só o resumo; a confirmação original fica
-
-    async def test_cancel_answers_separately(self):
-        data = {"payer": BUYER, "receiver": SELLER, "stage": "review"}
-        interaction = self.interaction(SELLER)
-        interaction.message = SimpleNamespace(id=2)
-        interaction.channel = SimpleNamespace(id=CHANNEL, send=mock.AsyncMock())
-        with mock.patch.dict(main.negotiations, {CHANNEL: data}), mock.patch.object(main, "mark_ticket_activity"):
-            await main.WorkflowActionButton(CHANNEL, "cancel_attendance", "Cancelar").callback(interaction)
-        interaction.response.edit_message.assert_not_called()
-        self.assertIn(f"<@{SELLER}> cancelou a solicitação do Middleman.",
-                      rendered(interaction.channel.send.call_args.kwargs["view"]))
-        self.assertEqual(data["stage"], "cancelled")
+        self.assertEqual((row["status"], row["price_cents"]), ("pending", 3500))
+        self.assertEqual(deleted, ["purge", 5])
+        posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
+        self.assertIn("Informações do Middleman", posted[-2])
+        self.assertIn("**Valor Total:** R$ 35,00", posted[-2])
+        self.assertIn("Pagamento do Middleman", posted[-1])
 
     async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())
@@ -288,10 +284,10 @@ class DiscordAndBot(Base):
         approved = rendered(ui.charge_view(self.service.simulate_payment(row["id"], ADMIN, GUILD)))
         self.assertIn("**Status:** Pago", approved)
         self.assertNotIn("QR Code", approved)
-        screens = [charge, approved, rendered(ui.delivery_view(row)), rendered(ui.wallet_view(SELLER)),
+        screens = [charge, approved, rendered(ui.andamento_view(row)), rendered(ui.wallet_view(SELLER)),
                    rendered(ui.withdrawal_request(100, "x"))]
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
-        ticket = [charge, approved, rendered(ui.delivery_view(row))]
+        ticket = [charge, approved, rendered(ui.andamento_view(row))]
         for screen in ticket:
             for hidden in (ui.SIM, "MM-000001"):
                 self.assertNotIn(hidden, screen)
@@ -312,24 +308,6 @@ class DiscordAndBot(Base):
         with self.assertRaises(PaymentError):
             await ui.handle_button(self.interaction(BUYER, channel=999), "copy", tx)
 
-    async def test_support_and_dispute(self):
-        tx = self.negotiation()
-        await self.command(ui.simular_pagamento, str(tx))
-        ui._support_calls.clear()
-        cfg = {"admin_role_ids": "", "staff_role_ids": "77", "log_channel_id": None}
-        with mock.patch.dict(ui.core, {"get_config": lambda _guild: cfg, "is_admin_member": lambda *_: False,
-                                       "role_ids_to_list": main.role_ids_to_list}):
-            call = self.interaction(SELLER)
-            await ui.handle_button(call, "support", tx)
-            self.assertIn("<@&77>", rendered(call.response.send_message.call_args.kwargs["view"]))
-            for user, action in ((SELLER, "support"), (OTHER, "support"), (OTHER, "dispute"), (SELLER, "confirm")):
-                with self.assertRaises(PaymentError):
-                    await ui.handle_button(self.interaction(user), action, tx)
-            modal = ui.DisputeModal(tx)
-            modal.reason._value = "O item não foi entregue."
-            await modal.on_submit(self.interaction(BUYER))
-        self.assertEqual(self.service.tx(tx)["status"], "disputed")
-
     async def test_commands_require_admin(self):
         self.negotiation()
         for command in (ui.simular_pagamento, ui.simular_entrega, ui.simular_reembolso, ui.simular_saque,
@@ -347,19 +325,22 @@ class DiscordAndBot(Base):
         confirm = self.interaction(BUYER)
         await ui.handle_button(confirm, "confirm_yes", tx)
         self.assertEqual(self.dm.call_args.args[0], SELLER)
+        self.assertIsNotNone(self.service.tx(tx)["delete_at"])
         row = self.withdraw(3500)
         self.assertIn("avisado", await self.command(ui.simular_saque, str(row["id"])))
         self.assertIn("não está pendente", await self.command(ui.simular_saque, str(row["id"])))
         self.assertIn("MM-000001", await self.command(ui.consultar_transacao, f"#{tx}"))
         self.assertEqual(self.wallet()["withdrawn_cents"], 3500)
         posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
-        self.assertEqual(len(posted), 2)  # painel de pagamento e confirmação de entrega
-        for title in ("Pagamento Efetuado com Sucesso", "Protocolos de Segurança", "Atendimento em Andamento",
-                      "Liberar Dinheiro", "Abrir Disputa", "Solicitar Suporte"):
-            self.assertIn(title, posted[1])
+        order = ["Informações do Middleman", "Pagamento do Middleman", "Pagamento Efetuado com Sucesso",
+                 "Protocolos de Segurança", "Atendimento em Andamento", "Pagamento liberado com sucesso!"]
+        self.assertEqual(len(posted), len(order))
+        for title, screen in zip(order, posted):
+            self.assertIn(title, screen)
         final = rendered(self.edit.call_args.kwargs["view"])
-        self.assertIn("Negociação Concluída\n> O recebimento foi confirmado. O saldo está disponível", final)
-        self.assertNotIn("Liberar Dinheiro", final)
+        self.assertIn("Atendimento em Andamento", final)
+        self.assertNotIn("Liberar Dinheiro\n", final)
+        self.assertNotIn("mmpay:", str(self.edit.call_args.kwargs["view"].to_components()))
 
     async def test_setup_needs_no_credentials_and_uses_separate_database(self):
         ui.service = None
@@ -369,6 +350,7 @@ class DiscordAndBot(Base):
         with mock.patch.dict(os.environ, {"PAYMENTS_GUILD_ID": ""}):
             await ui.setup(bot, ui.core, main_db)
         bot._payments_task.cancel()
+        bot._payments_delete_task.cancel()
         self.assertTrue(ui.service.db.path.endswith("intermediacao-simulacao.db"))
         self.assertTrue(ui.enabled(GUILD))
         names = {call.args[0].name for call in bot.tree.add_command.call_args_list}
@@ -414,20 +396,247 @@ class ItemAndAmount(Base):
 
 class Collapsibles(Base):
     async def test_sections_start_closed_and_buttons_stay_outside(self):
-        view = ui.delivery_view(self.service.tx(self.negotiation()))
-        boxes = view.to_components()
-        for box, hidden in ((boxes[1], "Compartilhamento de Informações"), (boxes[2], "Solicitar Suporte:")):
+        ui.core = {"get_config": lambda _guild: {}}
+        row = self.service.tx(self.negotiation())
+        boxes = [view.to_components()[0] for view in (ui.protocols_view(row), ui.andamento_view(row))]
+        for box, hidden in zip(boxes, ("Compartilhamento de Informações", "Solicitar Suporte:")):
             section = next(c for c in box["components"] if c["type"] == 24)["items"][0]
             self.assertFalse(section["expanded"])
             self.assertIn(hidden, section["components"][0]["content"])
             self.assertTrue(box["components"][0]["content"].startswith("# "))
-        self.assertEqual([c["type"] for c in boxes[2]["components"]], [10, 24, 1])
+        self.assertEqual([c["type"] for c in boxes[1]["components"]], [10, 24, 1])
 
         # Ao clicar, o discord.py relê a mensagem: o tipo 24 não pode impedir de achar o botão.
         message = SimpleNamespace(components=[discord.components._component_factory(c) for c in boxes])
         found = discord.ui.LayoutView.from_message(message, timeout=None)
         ids = {getattr(i, "custom_id", None) for i in found.walk_children()}
         self.assertTrue({"mmpay:confirm:1", "mmpay:dispute:1", "mmpay:support:1"} <= ids)
+
+
+class FakeChannel:
+    """Canal que guarda o que foi enviado e editado, como o Discord faria."""
+    def __init__(self, channel_id):
+        self.id, self.guild, self.messages, self.deleted = channel_id, SimpleNamespace(id=GUILD), {}, False
+        self.mention, self.order = f"<#{channel_id}>", []
+
+    async def send(self, content=None, view=None, **_):
+        number = self.id * 1000 + len(self.order)
+        self.messages[number] = view
+        self.order.append(number)
+        return SimpleNamespace(id=number)
+
+    def get_partial_message(self, number):
+        async def edit(view, **_):
+            self.messages[number] = view
+        return SimpleNamespace(edit=edit)
+
+    def screens(self):
+        return [rendered(self.messages[n]) for n in self.order]
+
+
+STAFF, STAFF_2, DISPUTES, SUPPORT, LOGS = 55, 66, 300, 400, 500
+
+
+class StaffFlows(Base):
+    def setUp(self):
+        super().setUp()
+        main.init_database()
+        self.channels = {n: FakeChannel(n) for n in (CHANNEL, DISPUTES, SUPPORT, LOGS)}
+        self.cfg = {"admin_role_ids": "", "staff_role_ids": "77", "log_channel_id": LOGS,
+                    "dispute_channel_id": DISPUTES, "support_channel_id": SUPPORT,
+                    "middleman_protocols_intro": "", "middleman_protocols": ""}
+        ui.service, ui.guild_id_enabled, ui.bot = self.service, 0, main.bot
+        ui.core = {"get_config": lambda _g: self.cfg, "role_ids_to_list": main.role_ids_to_list,
+                   "is_admin_member": lambda *_: False, "is_staff_member": lambda m, _c: m.id in (STAFF, STAFF_2),
+                   "get_ticket": lambda _c: {"guild_id": GUILD}, "finalize_ticket": mock.AsyncMock(return_value=True),
+                   "calculate_middleman_fee": main.calculate_middleman_fee}
+        for name, value in (("get_channel", mock.AsyncMock(side_effect=self.channels.get)),
+                            ("send_dm", mock.AsyncMock(return_value=True))):
+            patcher = mock.patch.object(ui, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(ui, "STEP_DELAY", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        ui.service = None
+
+    def click(self, user, channel=CHANNEL):
+        member = SimpleNamespace(id=user, display_name=f"user{user}")
+        response = SimpleNamespace(is_done=lambda: False, send_message=mock.AsyncMock(),
+                                   edit_message=mock.AsyncMock(), defer=mock.AsyncMock(), send_modal=mock.AsyncMock())
+        return SimpleNamespace(user=member, guild_id=GUILD, channel_id=channel, response=response,
+                               followup=SimpleNamespace(send=mock.AsyncMock()))
+
+    async def start(self):
+        tx = self.paid()["id"]
+        await ui.sync(tx)
+        return tx
+
+    async def dispute(self, tx, user=BUYER):
+        modal = ui.DisputeModal(tx)
+        modal.reason._value = "O item não foi entregue."
+        await modal.on_submit(self.click(user))
+
+    async def test_messages_arrive_in_order_once(self):
+        tx = await self.start()
+        await ui.sync(tx)
+        screens = self.channels[CHANNEL].screens()
+        self.assertEqual(len(screens), 4)  # cobrança e as três depois do pagamento
+        for title, screen in zip(("Pagamento do Middleman", "Efetuado com Sucesso",
+                                  "Protocolos de Segurança", "Atendimento em Andamento"), screens):
+            self.assertIn(title, screen)
+
+    async def test_custom_protocols_and_default(self):
+        row = self.paid()
+        self.assertIn("Comprovação da Entrega", rendered(ui.protocols_view(row)) +
+                      str(ui.protocols_view(row).to_components()))
+        self.cfg["middleman_protocols"] = "Texto do servidor"
+        self.assertIn("Texto do servidor", str(ui.protocols_view(row).to_components()))
+
+    async def test_dispute_blocks_both_wallets_and_buyer_wins(self):
+        self.released(channel=101, code="MM-000002")  # saldo antigo do vendedor
+        tx = await self.start()
+        await self.dispute(tx)
+        screens = self.channels[CHANNEL].screens()
+        self.assertTrue(any("Disputa registrada com sucesso!" in s for s in screens))
+        self.assertIn("Finalizar Disputa", screens[-1])
+        card = self.channels[DISPUTES].screens()[0]
+        for part in ("MM-000001", f"<@{BUYER}>", "O item não foi entregue.", "Assumir Disputa", "Visualizar Ticket"):
+            self.assertIn(part, card)
+        for user in (BUYER, SELLER):
+            self.assertTrue(self.service.balances(user)["blocked"])
+        self.assertEqual((self.service.balances(SELLER)["available_cents"],
+                          self.service.balances(SELLER)["blocked_cents"]), (0, 7000))
+        with self.assertRaisesRegex(PaymentError, "bloqueada"):
+            self.withdraw(100)
+        with self.assertRaisesRegex(PaymentError, "disputa"):
+            self.service.confirm_receipt(tx, BUYER)
+
+        dispute = self.service.db.one("SELECT id FROM disputes")["id"]
+        view = self.click(STAFF, DISPUTES)
+        await ui.handle_staff(view, "view", "dispute", dispute)
+        self.assertIn(f"/{GUILD}/{CHANNEL}", view.response.send_message.call_args.args[0])
+        self.assertIsNone(self.service.db.one("SELECT staff_id FROM disputes")["staff_id"])
+        for user in (OTHER, BUYER):
+            with self.assertRaises(PaymentError):
+                await ui.handle_staff(self.click(user, DISPUTES), "take", "dispute", dispute)
+        await ui.handle_staff(self.click(STAFF, DISPUTES), "take", "dispute", dispute)
+        with self.assertRaisesRegex(PaymentError, "já foi assumido"):
+            await ui.handle_staff(self.click(STAFF_2, DISPUTES), "take", "dispute", dispute)
+        self.assertIn("Disputa Assumida pela Equipe", self.channels[CHANNEL].screens()[-1])
+
+        for user in (BUYER, SELLER, OTHER):
+            with self.assertRaises(PaymentError):
+                await ui.handle_button(self.click(user), "win_buyer", tx)
+        await ui.handle_button(self.click(STAFF), "win_buyer", tx)
+        with self.assertRaisesRegex(PaymentError, "já foi finalizada"):
+            await ui.handle_button(self.click(STAFF), "win_seller", tx)
+        row = self.service.db.one("SELECT * FROM disputes")
+        self.assertEqual((row["winner_id"], row["resolved_by"], row["amount_cents"]), (BUYER, STAFF, 3700))
+        self.assertEqual(self.service.balances(BUYER)["available_cents"], 3700)
+        self.assertEqual(self.service.balances(SELLER)["available_cents"], 3500)
+        self.assertFalse(self.service.balances(SELLER)["blocked"])
+        self.assertIsNotNone(self.service.tx(tx)["delete_at"])
+        self.assertTrue(any("Disputa Finalizada" in s for s in self.channels[CHANNEL].screens()))
+        self.assertIn("Finalizada", self.channels[DISPUTES].screens()[0])
+
+    async def test_seller_wins_and_other_dispute_keeps_block(self):
+        other = self.paid(channel=101, code="MM-000002")["id"]
+        self.service.open_dispute(other, BUYER, "outra disputa aberta")
+        tx = await self.start()
+        await self.dispute(tx, SELLER)
+        await ui.handle_button(self.click(STAFF), "win_seller", tx)
+        self.assertEqual(self.service.wallet(SELLER)["available_cents"], 3500)
+        self.assertTrue(self.service.balances(SELLER)["blocked"])  # a outra continua aberta
+
+    async def test_support_does_not_block_and_is_assumed_once(self):
+        tx = await self.start()
+        await ui.handle_button(self.click(SELLER), "support", tx)
+        with self.assertRaisesRegex(PaymentError, "já foi solicitado"):
+            await ui.handle_button(self.click(BUYER), "support", tx)
+        self.assertIn("Assumir Suporte", self.channels[SUPPORT].screens()[0])
+        self.assertFalse(self.service.is_blocked(SELLER))
+        request = self.service.db.one("SELECT id FROM support_requests")["id"]
+        await ui.handle_staff(self.click(STAFF, SUPPORT), "take", "support", request)
+        with self.assertRaises(PaymentError):
+            await ui.handle_staff(self.click(STAFF_2, SUPPORT), "take", "support", request)
+        self.assertIn("Atendimento Assumido", self.channels[CHANNEL].screens()[-1])
+        self.service.confirm_receipt(tx, BUYER)
+        await ui.sync(tx)
+        self.assertIn("Encerrado", self.channels[SUPPORT].screens()[0])
+
+    async def test_ticket_is_deleted_only_after_the_deadline(self):
+        tx = await self.start()
+        self.service.confirm_receipt(tx, BUYER)
+        await ui.sync(tx)
+        await ui.delete_due()
+        ui.core["finalize_ticket"].assert_not_called()
+        self.service.db.run("UPDATE transactions SET delete_at=?", ui.later(-1))
+        await ui.delete_due()
+        ui.core["finalize_ticket"].assert_awaited_once()
+        self.assertIsNone(self.service.tx(tx)["delete_at"])
+
+    async def test_wallet_panel_and_withdrawal(self):
+        self.released()
+        view = ui.wallet_view(SELLER)
+        self.assertIn(f"**Proprietário:** <@{SELLER}>", rendered(view))
+        self.assertIn("Solicitar Saque", rendered(view))
+        call = self.click(SELLER)
+        await ui.start_withdrawal(call, "35,00", "evp", "chave")
+        self.assertIn("Aguardando confirmação", rendered(call.response.send_message.call_args.kwargs["view"]))
+        ui.WithdrawModal()  # o formulário do botão monta sem erro
+
+
+class Finalize(Base):
+    """/finalizar ticket: só a equipe, nunca com dinheiro retido."""
+    def setUp(self):
+        super().setUp()
+        main.init_database()
+        ui.service, ui.guild_id_enabled = self.service, 0
+
+    def tearDown(self):
+        ui.service = None
+
+    async def run_close(self, staff):
+        member = mock.Mock(spec=discord.Member)
+        member.id, member.roles, member.mention = STAFF, [], "<@55>"
+        member.guild_permissions = discord.Permissions(administrator=staff)
+        log_channel = mock.Mock(spec=discord.TextChannel)
+        log_channel.send = mock.AsyncMock()
+        guild = SimpleNamespace(id=GUILD, get_channel=lambda _i: log_channel, get_member=lambda _i: None)
+        channel = SimpleNamespace(id=CHANNEL, guild=guild, delete=mock.AsyncMock(), created_at=main.datetime.now(
+            main.timezone.utc))
+        interaction = SimpleNamespace(user=member, guild=guild, channel=channel,
+                                      response=SimpleNamespace(send_message=mock.AsyncMock(), defer=mock.AsyncMock()),
+                                      followup=SimpleNamespace(send=mock.AsyncMock()))
+        cfg = {"admin_role_ids": "", "staff_role_ids": "", "log_channel_id": 9, "public_log_channel_id": None}
+        with mock.patch.object(main, "get_config", return_value=cfg), \
+                mock.patch.object(main, "get_ticket", return_value={"user_id": BUYER, "ticket_code": "MM-000001"}), \
+                mock.patch.object(main, "remove_ticket"), mock.patch.object(main, "record_ticket_history"), \
+                mock.patch.object(main, "calculate_middleman_fee", return_value=(0, "R$ 2,00", "R$ 33,00")), \
+                mock.patch.object(main, "create_ticket_transcript",
+                                  mock.AsyncMock(return_value=(__import__("io").BytesIO(b"x"), "t.html"))), \
+                mock.patch.object(main.bot, "fetch_user", mock.AsyncMock(return_value=SimpleNamespace(
+                    send=mock.AsyncMock()))):
+            await main.close_ticket(interaction)
+        answers = interaction.response.send_message.call_args_list + interaction.followup.send.call_args_list
+        return channel, answers[-1].args[0]
+
+    async def test_rules(self):
+        tx = self.paid()["id"]
+        channel, answer = await self.run_close(staff=False)
+        self.assertIn("Somente a equipe", answer)
+        channel, answer = await self.run_close(staff=True)
+        self.assertIn("dinheiro retido", answer)
+        channel.delete.assert_not_called()
+        self.service.confirm_receipt(tx, BUYER)
+        channel, answer = await self.run_close(staff=True)
+        channel.delete.assert_awaited_once()
+        self.assertEqual(self.service.tx(tx)["status"], "released")  # os dados ficam
+        self.assertEqual(self.service.db.one("SELECT action FROM audit_log")["action"],
+                         "ticket_finalizado_manualmente")
 
 
 class Migration(unittest.TestCase):

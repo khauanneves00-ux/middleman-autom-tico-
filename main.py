@@ -183,7 +183,12 @@ def init_database():
             "middleman_rules_banner_url": "TEXT NOT NULL DEFAULT ''",
             "middleman_rules_thumbnail_url": "TEXT NOT NULL DEFAULT ''",
             "middleman_fees_banner_url": "TEXT NOT NULL DEFAULT ''",
-            "middleman_fees_thumbnail_url": "TEXT NOT NULL DEFAULT ''"
+            "middleman_fees_thumbnail_url": "TEXT NOT NULL DEFAULT ''",
+            "dispute_channel_id": "INTEGER",
+            "support_channel_id": "INTEGER",
+            # Vazio = mensagem original de Protocolos de Segurança (payments/ui.py).
+            "middleman_protocols_intro": "TEXT NOT NULL DEFAULT ''",
+            "middleman_protocols": "TEXT NOT NULL DEFAULT ''"
         }
         for column, definition in migrations.items():
             if column not in config_columns:
@@ -226,7 +231,8 @@ def update_config(guild_id: int, field: str, value):
         "middleman_fees_title", "middleman_fees_description",
         "middleman_terms_title", "middleman_terms_banner_url", "middleman_terms_thumbnail_url",
         "middleman_rules_title", "middleman_rules_banner_url", "middleman_rules_thumbnail_url",
-        "middleman_fees_banner_url", "middleman_fees_thumbnail_url"
+        "middleman_fees_banner_url", "middleman_fees_thumbnail_url",
+        "dispute_channel_id", "support_channel_id", "middleman_protocols_intro", "middleman_protocols"
     }
     if field not in allowed:
         raise ValueError("Campo de configuração não permitido.")
@@ -357,6 +363,7 @@ async def load_emojis():
     await payments.setup(bot, {
         "get_config": get_config, "get_ticket": get_ticket, "is_admin_member": is_admin_member,
         "role_ids_to_list": role_ids_to_list, "calculate_middleman_fee": calculate_middleman_fee,
+        "is_staff_member": is_staff_member, "finalize_ticket": finalize_ticket_automatically,
     }, DATABASE)
 
 
@@ -611,6 +618,7 @@ PANEL_SUBPAGES = {
     "admins": ("Cargos Administradores", "settings", "an_comandos"),
     "fees": ("Valores E Taxas", "settings", "pp_valor"),
     "publish": ("Publicação", "settings", "an_megafone"),
+    "channels": ("Disputas E Suporte", "settings", "an_canal"),
     "editor": ("Editar Mensagem", "look", "an_pincel")
 }
 SECTION_ABOUT = {
@@ -756,7 +764,28 @@ class AdminPanel(discord.ui.LayoutView):
             md(f"### {em('an_canal')}Canal Do Painel\n> Canal onde os membros solicitam um Middleman:\n\n"
                f"{channel.mention if channel else 'Não definido'}"),
             sep(),
-            discord.ui.ActionRow(self.nav("admins"), self.nav("fees"), self.nav("publish")),
+            md(f"### {em('an_canal')}Disputas E Suporte\n> Canais onde a equipe recebe os chamados:\n\n"
+               f"• **Canal de Disputas:** {self.channel_mention(cfg['dispute_channel_id'])}\n"
+               f"• **Canal de Suporte:** {self.channel_mention(cfg['support_channel_id'])}"),
+            sep(),
+            discord.ui.ActionRow(self.nav("admins"), self.nav("fees"), self.nav("publish"), self.nav("channels")),
+        ]
+
+    def channel_mention(self, channel_id):
+        channel = configured_channel(self.guild, channel_id)
+        return channel.mention if channel else "Não definido"
+
+    def build_channels(self, cfg):
+        return [
+            md("> Selecione os canais privados da equipe. Sem um canal definido, o chamado vai para a log privada:"),
+            discord.ui.Separator(),
+            md(f"### {em('an_canal')}Canal de Disputas\n**Canal Atual:** {self.channel_mention(cfg['dispute_channel_id'])}"),
+            self.channel_picker("dispute_channel_id", "Selecione o canal de disputas", discord.ChannelType.text,
+                                "Canal de disputas"),
+            sep(),
+            md(f"### {em('an_usuario')}Canal de Suporte\n**Canal Atual:** {self.channel_mention(cfg['support_channel_id'])}"),
+            self.channel_picker("support_channel_id", "Selecione o canal de suporte", discord.ChannelType.text,
+                                "Canal de suporte"),
         ]
 
     def build_stats(self, cfg):
@@ -932,6 +961,14 @@ class AdminPanel(discord.ui.LayoutView):
         entry("Termos", "Mensagem de termos do serviço:", "terms")
         entry("Regras", "Mensagem de regras da negociação:", "rules")
         entry("Taxas", "Mensagem explicativa sobre as taxas:", "fees")
+
+        async def edit_protocols(interaction):
+            await interaction.response.send_modal(ProtocolsModal(self))
+
+        category("Atendimento", "pp_conferir", "Configure a mensagem enviada depois do pagamento:")
+        items.append(discord.ui.Section(
+            md("**Protocolos de Segurança**\n> Texto de introdução e orientações; apagar volta ao original:"),
+            accessory=PanelButton("Configurar", edit_protocols, "an_engrenagem")))
         return items
 
     def build_editor(self, cfg, notice=None):
@@ -1011,6 +1048,26 @@ class PanelModal(discord.ui.Modal):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return not await deny_if_not_admin(interaction)
+
+
+class ProtocolsModal(PanelModal):
+    """Já vem preenchido com o texto em uso. Vazio ou igual ao original = usa o original."""
+    def __init__(self, panel):
+        super().__init__(panel, title="Protocolos de Segurança")
+        intro, body = payments.protocols(panel.guild.id)
+        self.intro = discord.ui.TextInput(label="Introdução", default=intro, required=False, max_length=600,
+                                          style=discord.TextStyle.paragraph)
+        self.body = discord.ui.TextInput(label="Orientações", default=body, required=False, max_length=3000,
+                                         style=discord.TextStyle.paragraph)
+        self.add_item(self.intro)
+        self.add_item(self.body)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        for column, field, original in (("middleman_protocols_intro", self.intro, payments.PROTOCOLS_INTRO),
+                                        ("middleman_protocols", self.body, payments.PROTOCOLS_TEXT)):
+            value = str(field.value).strip()
+            update_config(interaction.guild.id, column, "" if value == original else value)
+        await self.panel.show(interaction, notice="Protocolos salvos.")
 
 
 class MiddlemanInactivityModal(PanelModal):
@@ -1408,37 +1465,32 @@ def confirmation_layout(channel_id):
     return layout(
         md(f"# {premium.title_text('confirmacao')}Confirmação do Middleman\n"
            "> Para prosseguir com o atendimento, ambas as partes deverão confirmar a solicitação de Middleman."),
-        discord.ui.ActionRow(
-            WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar"),
-            WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar")
-        ),
+        discord.ui.ActionRow(WorkflowActionButton(channel_id, "Confirmar")),
         timeout=3600
     )
 
 
-def confirmation_response_layout(user_id, cancelled=False):
+def confirmation_response_layout(user_id):
     """Mensagem nova no canal: a mensagem de confirmação original nunca é editada."""
-    if cancelled:
-        return layout(md(f"# {premium.title_text('cancelado')}Solicitação Cancelada\n"
-                         f"> <@{user_id}> cancelou a solicitação do Middleman."), colour=0xFF0000)
     return layout(md(f"# {premium.title_text('confirmado')}Solicitação Confirmada\n"
                      f"> <@{user_id}> confirmou com sucesso a solicitação do Middleman."))
 
 
-def keep_confirmation_message(data, message):
-    """Tira a mensagem de confirmação de tudo o que apaga mensagens de etapa."""
-    data.get("stage_messages", {}).pop(message.id, None)
-    data["workflow_message"] = None
-
-
 async def finish_confirmation(channel, data):
-    """Depois das duas confirmações: abre o pagamento."""
-    # O resumo só sai se o painel de pagamento, que repete os valores, foi mesmo publicado.
-    summary = data.get("summary_message")
-    if await payments.on_confirmed(channel, data) and summary:
-        await delete_messages_slowly([summary], "Não foi possível apagar o resumo da negociação.")
-        data.get("stage_messages", {}).pop(summary.id, None)
-        data["summary_message"] = None
+    """Depois das duas confirmações: limpa o ticket, espera 5 s e publica o resumo e o pagamento."""
+    # A negociação é gravada antes de apagar qualquer coisa.
+    tx_id = await payments.on_confirmed(channel, data)
+    if tx_id is None:
+        return
+    try:
+        await channel.purge(limit=None)
+    except discord.HTTPException:
+        log.exception("Não foi possível apagar as mensagens anteriores do ticket %s.", channel.id)
+    data.update(stage_messages={}, prompt_messages=[], input_messages=[], summary_message=None,
+                details_message=None, workflow_message=None)
+    await asyncio.sleep(5)
+    await payments.sync(tx_id)
+
 
 async def track_stage_message(data, message):
     """Registra uma mensagem pertencente à etapa atual para removê-la na transição."""
@@ -1756,12 +1808,11 @@ async def open_review_stage(channel, data):
 
 
 class WorkflowActionButton(discord.ui.Button):
-    def __init__(self, channel_id, action, label):
-        cancel = action == "cancel_attendance"
-        super().__init__(label=label, style=discord.ButtonStyle.danger if cancel else discord.ButtonStyle.secondary,
-                         emoji=premium.button_emoji("cancelar_solicitacao" if cancel else "confirmar_solicitacao"))
+    """Único botão da confirmação: participantes não podem cancelar."""
+    def __init__(self, channel_id, label):
+        super().__init__(label=label, style=discord.ButtonStyle.secondary,
+                         emoji=premium.button_emoji("confirmar_solicitacao"))
         self.channel_id = channel_id
-        self.action = action
 
     async def callback(self, interaction):
         data = negotiations.get(self.channel_id)
@@ -1771,7 +1822,7 @@ class WorkflowActionButton(discord.ui.Button):
 
         if interaction.user.id not in (data["payer"], data["receiver"]):
             return await interaction.response.send_message(
-                "Somente o comprador e o vendedor podem confirmar ou cancelar.", ephemeral=True
+                "Somente o comprador e o vendedor podem confirmar.", ephemeral=True
             )
 
         if data.get("stage") != "review":
@@ -1786,42 +1837,30 @@ class WorkflowActionButton(discord.ui.Button):
                 return await interaction.response.send_message(
                     "Esta confirmação não está mais ativa.", ephemeral=True
                 )
-            # Uma resposta por participante, seja confirmação ou cancelamento.
             confirmed = data.setdefault("attendance_confirmed", set())
             if interaction.user.id in confirmed:
                 return await interaction.response.send_message(
                     "Sua confirmação já foi registrada.", ephemeral=True
                 )
 
-            if self.action == "cancel_attendance":
-                data["stage"] = "cancelled"
-                keep_confirmation_message(data, interaction.message)
-                await interaction.response.defer()
-                await interaction.channel.send(
-                    view=confirmation_response_layout(interaction.user.id, cancelled=True))
-                return
-
-            if self.action == "confirm_attendance":
-                confirmed.add(interaction.user.id)
-                participants = {data["payer"], data["receiver"]}
-                all_confirmed = participants.issubset(confirmed)
-                if all_confirmed:
-                    data["stage"] = "confirmed"
-                    keep_confirmation_message(data, interaction.message)
-                await interaction.response.defer()
-                await interaction.channel.send(view=confirmation_response_layout(interaction.user.id))
-                if all_confirmed:
-                    cfg = get_config(interaction.guild.id)
-                    await send_log(
-                        interaction.guild, cfg,
-                        f"• **Status:** Os dois participantes confirmaram a solicitação\n"
-                        f"• **Canal:** {interaction.channel.mention}\n"
-                        f"• **Comprador:** <@{data['payer']}> (`{data['payer']}`)\n"
-                        f"• **Vendedor:** <@{data['receiver']}> (`{data['receiver']}`)\n"
-                        f"• **Item:** {data['item']}\n• **Valor:** {format_brl_display(data['amount'])}",
-                        ticket_code=data.get("ticket_code"), title="Confirmação Do Middleman Concluída", icon="pp_confirmar"
-                    )
-                    await finish_confirmation(interaction.channel, data)
+            confirmed.add(interaction.user.id)
+            all_confirmed = {data["payer"], data["receiver"]}.issubset(confirmed)
+            if all_confirmed:
+                data["stage"] = "confirmed"
+            await interaction.response.defer()
+            await interaction.channel.send(view=confirmation_response_layout(interaction.user.id))
+            if all_confirmed:
+                cfg = get_config(interaction.guild.id)
+                await send_log(
+                    interaction.guild, cfg,
+                    f"• **Status:** Os dois participantes confirmaram a solicitação\n"
+                    f"• **Canal:** {interaction.channel.mention}\n"
+                    f"• **Comprador:** <@{data['payer']}> (`{data['payer']}`)\n"
+                    f"• **Vendedor:** <@{data['receiver']}> (`{data['receiver']}`)\n"
+                    f"• **Item:** {data['item']}\n• **Valor:** {format_brl_display(data['amount'])}",
+                    ticket_code=data.get("ticket_code"), title="Confirmação Do Middleman Concluída", icon="pp_confirmar"
+                )
+                await finish_confirmation(interaction.channel, data)
 
 
 @bot.event
@@ -2218,24 +2257,36 @@ header p{{margin:5px 0;color:#ded5e8;overflow-wrap:anywhere}}
     return io.BytesIO(document.encode("utf-8")), f"transcript_{safe_code}.html"
 
 
+closing_tickets = set()
+
+
+def ticket_data(channel_id, tx):
+    """Dados do ticket para os registros; depois de um reinício vêm do banco."""
+    data = dict(negotiations.get(channel_id) or {})
+    if tx:
+        data.update(payer=tx["buyer_id"], receiver=tx["seller_id"], item=tx["product"],
+                    amount=money_text(Decimal(tx["price_cents"]) / 100),
+                    stage="confirmed" if tx["status"] == "released" else "cancelled")
+    return data
+
+
 async def close_ticket(interaction: discord.Interaction):
+    """Finalização manual, só pela equipe. Participantes não encerram atendimentos."""
     channel = interaction.channel
     record = get_ticket(channel.id)
     if not record:
         return await interaction.response.send_message("Este canal não está registrado como atendimento.", ephemeral=True)
     cfg = get_config(interaction.guild.id)
-    is_owner = interaction.user.id == record["user_id"]
-    is_staff = isinstance(interaction.user, discord.Member) and is_staff_member(interaction.user, cfg)
-    if not (is_owner or is_staff):
-        return await interaction.response.send_message("Somente quem abriu o atendimento ou a equipe autorizada pode finalizá-lo.", ephemeral=True)
+    if not (isinstance(interaction.user, discord.Member) and is_staff_member(interaction.user, cfg)):
+        return await interaction.response.send_message(
+            "Somente a equipe autorizada pode finalizar o atendimento.", ephemeral=True)
 
     if payments.blocks_close(channel.id):
         return await interaction.response.send_message(
-            "Há um pagamento reservado neste ticket. Ele só pode ser finalizado depois que o comprador confirmar "
-            "o recebimento ou a equipe resolver a disputa.", ephemeral=True)
+            "Há dinheiro retido neste ticket, então ele não pode ser finalizado. Se houver disputa, use "
+            "Finalizar Disputa. Sem disputa, um administrador usa /simular_entrega ou /simular_reembolso.",
+            ephemeral=True)
 
-    ticket_code = record["ticket_code"] or f"MM-LEGADO-{channel.id}"
-    data = negotiations.get(channel.id) or {}
     log_channel = interaction.guild.get_channel(cfg["log_channel_id"]) if cfg["log_channel_id"] else None
     if not isinstance(log_channel, discord.TextChannel):
         return await interaction.response.send_message(
@@ -2243,6 +2294,49 @@ async def close_ticket(interaction: discord.Interaction):
             ephemeral=True
         )
     await interaction.response.defer(ephemeral=True)
+    error = await finalize_ticket(channel, interaction.user)
+    await interaction.followup.send(
+        error or "Atendimento finalizado. Transcript arquivado na log privada e recibos enviados quando as DMs permitem.",
+        ephemeral=True)
+
+
+async def finalize_ticket_automatically(channel, _actor):
+    """Chamado 5 minutos depois que o dinheiro é resolvido. True se o ticket foi encerrado."""
+    error = await finalize_ticket(channel, None)
+    if error:
+        log.warning("Ticket %s ainda não excluído: %s", channel.id, error)
+    return error is None
+
+
+async def finalize_ticket(channel, actor):
+    """Arquiva, registra e exclui o ticket. Devolve None ou o motivo de não ter encerrado."""
+    if channel.id in closing_tickets:
+        return "Este atendimento já está sendo finalizado."
+    closing_tickets.add(channel.id)
+    try:
+        return await _finalize_ticket(channel, actor)
+    finally:
+        closing_tickets.discard(channel.id)
+
+
+async def _finalize_ticket(channel, actor):
+    guild = channel.guild
+    record = get_ticket(channel.id)
+    if not record:
+        return "Este canal não está registrado como atendimento."
+    if payments.blocks_close(channel.id):
+        return "Há dinheiro retido neste ticket."
+    cfg = get_config(guild.id)
+    log_channel = guild.get_channel(cfg["log_channel_id"]) if cfg["log_channel_id"] else None
+    if not isinstance(log_channel, discord.TextChannel):
+        return "O canal de logs privadas não está configurado."
+
+    ticket_code = record["ticket_code"] or f"MM-LEGADO-{channel.id}"
+    tx = payments.service.current(channel.id) if payments.service else None
+    data = ticket_data(channel.id, tx)
+    dispute = payments.service.db.one("SELECT * FROM disputes WHERE transaction_id=? ORDER BY id DESC LIMIT 1",
+                                      tx["id"]) if tx else None
+    closed_by = actor or "Sistema (negociação encerrada)"
 
     payer_id = data.get("payer")
     receiver_id = data.get("receiver")
@@ -2270,7 +2364,7 @@ async def close_ticket(interaction: discord.Interaction):
     try:
         # Gera o transcript completo do ticket para anexar à log privada.
         transcript_buffer, transcript_name = await create_ticket_transcript(
-            channel, ticket_code, interaction.user, data
+            channel, ticket_code, closed_by, data
         )
         private_log_view = log_components_view(
             "Informações Do Middleman",
@@ -2282,10 +2376,13 @@ async def close_ticket(interaction: discord.Interaction):
             ),
             [
                 ("Pagamento",
-                 f"• **Taxa Do MM:** {calculate_middleman_fee(interaction.guild.id, amount)[1]}\n"
-                 f"• **Valor Após A Taxa:** {calculate_middleman_fee(interaction.guild.id, amount)[2]}\n"
-                 "• **Vendedor:**"),
-                ("Adicionais", "• **Disputa:**\n• **Atendente:**\n• **Status:**"),
+                 f"• **Taxa Do MM:** {calculate_middleman_fee(guild.id, amount)[1]}\n"
+                 f"• **Valor Após A Taxa:** {calculate_middleman_fee(guild.id, amount)[2]}\n"
+                 f"• **Vendedor:** {f'<@{receiver_id}>' if receiver_id else 'Não informado'}"),
+                ("Adicionais",
+                 f"• **Disputa:** {('vencedor <@%s>' % dispute['winner_id']) if dispute and dispute['winner_id'] else 'Nenhuma'}\n"
+                 f"• **Atendente:** {actor.mention if actor else 'Automático'}\n"
+                 f"• **Status:** {tx['status'] if tx else 'sem pagamento'}"),
             ],
             icon="an_documento"
         )
@@ -2297,14 +2394,13 @@ async def close_ticket(interaction: discord.Interaction):
         )
     except (discord.HTTPException, OSError, ValueError):
         log.exception("Não foi possível gerar ou enviar o transcript do atendimento %s.", ticket_code)
-        return await interaction.followup.send(
-            "Não consegui gerar ou enviar o transcript. O ticket foi mantido aberto para preservar o histórico. Verifique as permissões do bot no canal de logs privadas.",
-            ephemeral=True
-        )
+        return ("Não consegui gerar ou enviar o transcript. O ticket foi mantido aberto para preservar o histórico. "
+                "Verifique as permissões do bot no canal de logs privadas.")
 
     # Registro público: somente dados básicos da negociação concluída, sem código interno.
-    public_channel = interaction.guild.get_channel(cfg["public_log_channel_id"]) if cfg["public_log_channel_id"] else None
-    if isinstance(public_channel, discord.TextChannel):
+    public_channel = guild.get_channel(cfg["public_log_channel_id"]) if cfg["public_log_channel_id"] else None
+    concluded = tx["status"] == "released" if tx else data.get("stage") == "confirmed"
+    if concluded and isinstance(public_channel, discord.TextChannel):
         public_log_view = log_components_view(
             "Middleman PIX Finalizado",
             (
@@ -2327,7 +2423,7 @@ async def close_ticket(interaction: discord.Interaction):
     ]
     for label, uid in (("Comprador", payer_id), ("Vendedor", receiver_id)):
         if uid:
-            member = interaction.guild.get_member(uid)
+            member = guild.get_member(uid)
             display = member.name if member else "Usuário Discord"
             receipt_lines.append(f"* {em('an_usuario')}**{label}:** {discord.utils.escape_markdown(display)} (`{uid}`)")
     receipt_view = layout(
@@ -2336,30 +2432,30 @@ async def close_ticket(interaction: discord.Interaction):
     )
     for uid in participants:
         try:
-            user = interaction.guild.get_member(uid) or await bot.fetch_user(uid)
+            user = guild.get_member(uid) or await bot.fetch_user(uid)
             await user.send(view=receipt_view)
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             log.info("Não foi possível enviar recibo por DM ao usuário %s.", uid)
 
-    await interaction.followup.send("Atendimento finalizado. Transcript arquivado na log privada e recibos enviados quando as DMs permitem.", ephemeral=True)
     # Um pagamento pode ter sido confirmado enquanto o transcript era gerado.
     if payments.blocks_close(channel.id):
-        return await interaction.followup.send(
-            "Um pagamento acabou de ser confirmado; o ticket continua aberto.", ephemeral=True)
-    payments.on_ticket_closed(channel.id)
-    # Segundo clique durante o fechamento não conta o ticket duas vezes.
+        return "Um pagamento acabou de ser confirmado; o ticket continua aberto."
+    await payments.on_ticket_closed(channel.id)
+    if actor and payments.service:
+        payments.service.audit(guild.id, channel.id, actor.id, "ticket_finalizado_manualmente", ticket_code)
     if get_ticket(channel.id):
-        record_ticket_history(interaction.guild.id, record, data, interaction.user.id if is_staff else None)
+        record_ticket_history(guild.id, record, data, actor.id if actor else None)
     remove_ticket(channel.id)
     closed_data = negotiations.pop(channel.id, None)
     if closed_data and closed_data.get("inactivity_task"):
         closed_data["inactivity_task"].cancel()
     try:
-        await channel.delete(reason=f"Atendimento {ticket_code} finalizado por {interaction.user}")
+        await channel.delete(reason=f"Atendimento {ticket_code} finalizado por {actor or 'sistema'}")
     except discord.Forbidden:
         log.warning("Sem permissão para excluir o canal %s", channel.id)
     except discord.HTTPException:
         log.exception("Erro ao excluir o canal %s", channel.id)
+    return None
 
 
 async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, title="Registro Do Sistema", icon="an_documento"):
@@ -2384,8 +2480,16 @@ async def send_log(guild: discord.Guild, cfg, message: str, ticket_code=None, ti
 # ============================================================
 # COMANDOS E EVENTOS
 # ============================================================
-@bot.tree.command(name="painel", description="Abre o painel de gerenciamento do Middleman.")
-@app_commands.guild_only()
+painel_group = app_commands.Group(name="painel", description="Painéis do Middleman.", guild_only=True)
+finalizar_group = app_commands.Group(name="finalizar", description="Encerramento pela equipe.", guild_only=True)
+
+
+@painel_group.command(name="wallet", description="Abre a sua carteira: saldo, histórico e saque.")
+async def painel_wallet(interaction: discord.Interaction):
+    await payments.open_wallet(interaction)
+
+
+@painel_group.command(name="middleman", description="Abre o painel de gerenciamento do Middleman.")
 async def painel(interaction: discord.Interaction):
     cfg = get_config(interaction.guild.id)
     if not isinstance(interaction.user, discord.Member) or not is_admin_member(interaction.user, cfg):
@@ -2450,10 +2554,13 @@ async def pular_etapa(interaction: discord.Interaction):
     await replace_workflow_message(interaction, new_view)
 
 
-@bot.tree.command(name="fechar_ticket", description="Finaliza o atendimento atual.")
-@app_commands.guild_only()
-async def fechar_ticket(interaction: discord.Interaction):
+@finalizar_group.command(name="ticket", description="Finaliza o atendimento atual (somente equipe).")
+async def finalizar_ticket(interaction: discord.Interaction):
     await close_ticket(interaction)
+
+
+bot.tree.add_command(painel_group)
+bot.tree.add_command(finalizar_group)
 
 @bot.tree.command(name="status_tickets", description="Mostra o estado da configuração do sistema.")
 @app_commands.guild_only()
@@ -2512,7 +2619,8 @@ async def on_guild_channel_delete(channel):
             deleted_data["inactivity_task"].cancel()
     # Se um canal configurado for apagado, limpa a referência inválida.
     cfg = get_config(channel.guild.id)
-    for field in ("panel_channel_id", "ticket_category_id", "log_channel_id", "public_log_channel_id"):
+    for field in ("panel_channel_id", "ticket_category_id", "log_channel_id", "public_log_channel_id",
+                  "dispute_channel_id", "support_channel_id"):
         if cfg[field] == channel.id:
             update_config(channel.guild.id, field, None)
 

@@ -89,7 +89,27 @@ CREATE TABLE IF NOT EXISTS disputes (
 );
 CREATE INDEX IF NOT EXISTS ix_disputes_open ON disputes(status, transaction_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_disputes_external ON disputes(origin, external_id) WHERE external_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS support_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id),
+    opened_by INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+    staff_id INTEGER, staff_name TEXT, assumed_at TEXT, closed_at TEXT,
+    staff_channel_id INTEGER, staff_message_id INTEGER, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_support_open ON support_requests(transaction_id) WHERE status != 'closed';
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL, channel_id INTEGER, actor_id INTEGER,
+    action TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL
+);
 """
+
+# Colunas criadas depois das tabelas; bancos antigos recebem cada uma sem perder dados.
+COLUMNS = {
+    "transactions": {"flow_message_id": "INTEGER", "delivery_step": "INTEGER NOT NULL DEFAULT 0", "delete_at": "TEXT"},
+    "disputes": {"winner_id": "INTEGER", "staff_id": "INTEGER", "staff_name": "TEXT", "assumed_at": "TEXT",
+                 "staff_channel_id": "INTEGER", "staff_message_id": "INTEGER", "panel_message_id": "INTEGER"},
+}
 
 
 def now():
@@ -101,9 +121,11 @@ class Database:
         self.path = str(path)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
-            # Migração: mensagem de entrega/conclusão do ticket (bancos criados antes desta coluna).
-            if "flow_message_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(transactions)")}:
-                conn.execute("ALTER TABLE transactions ADD COLUMN flow_message_id INTEGER")
+            for table, columns in COLUMNS.items():
+                existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns.items():
+                    if column not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         conn.close()
 
     def _connect(self):
