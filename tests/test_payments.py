@@ -701,8 +701,9 @@ class Finalize(Base):
                 mock.patch.object(main, "create_ticket_transcript",
                                   mock.AsyncMock(return_value=(__import__("io").BytesIO(b"x"), "t.html"))), \
                 mock.patch.object(main.bot, "fetch_user", mock.AsyncMock(return_value=SimpleNamespace(
-                    send=mock.AsyncMock()))):
+                    send=mock.AsyncMock()))) as fetch_user:
             await main.close_ticket(interaction)
+            fetch_user.return_value.send.assert_not_called()  # sem recibo por DM
         answers = interaction.response.send_message.call_args_list + interaction.followup.send.call_args_list
         return channel, answers[-1].args[0]
 
