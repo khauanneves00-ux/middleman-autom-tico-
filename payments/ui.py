@@ -49,6 +49,7 @@ _sync_locks: dict[int, asyncio.Lock] = {}
 STEP_DELAY = 3      # segundos entre as mensagens depois do pagamento
 DELETE_MINUTES = 5  # o ticket é excluído depois que o dinheiro é resolvido
 REFUND_DELETE_MINUTES = 1
+DISPUTE_DELETE_MINUTES = 1  # conta a partir da decisão da equipe
 
 PROTOCOLS_INTRO = ("Para garantir a segurança da negociação e facilitar a resolução de possíveis conflitos, siga "
                    "atentamente as orientações abaixo:")
@@ -475,6 +476,15 @@ def dispute_resolved_view(resolution):
                   "A disputa foi encerrada e " + body)
 
 
+def resolved_dispute(tx_id):
+    return service.db.one("SELECT resolution FROM disputes WHERE transaction_id=? AND status='resolved'", tx_id)
+
+
+def closing_view():
+    return notice("Atendimento Finalizado",
+                  f"O atendimento foi finalizado e este canal será encerrado em {DISPUTE_DELETE_MINUTES} minuto.")
+
+
 async def finish_dispute_command(interaction, reference=None):
     """/finalizar disputa. O código do ticket só é usado quando o canal já não existe."""
     try:
@@ -573,7 +583,10 @@ async def sync(tx_id):
 
 async def finish_negotiation(channel, row, phase):
     """Dinheiro resolvido: marca a exclusão do ticket, encerra o suporte e atualiza os avisos da equipe."""
-    minutes = REFUND_DELETE_MINUTES if phase == "refunded" else DELETE_MINUTES
+    if resolved_dispute(row["id"]):
+        minutes = DISPUTE_DELETE_MINUTES
+    else:
+        minutes = REFUND_DELETE_MINUTES if phase == "refunded" else DELETE_MINUTES
     service.db.run("UPDATE transactions SET delete_at=COALESCE(delete_at, ?) WHERE id=?", later(minutes), row["id"])
     for support_id in service.close_support(row["id"]):
         await update_card("support", support_id)
@@ -666,9 +679,10 @@ async def show_flow(channel, row, phase):
     if phase == "disputed":
         await channel.send(view=dispute_registered_view(), allowed_mentions=NO_PING)
         return
-    resolved = service.db.one("SELECT resolution FROM disputes WHERE transaction_id=? AND status='resolved'", row["id"])
+    resolved = resolved_dispute(row["id"])
     if resolved:
         await channel.send(view=dispute_resolved_view(resolved["resolution"]), allowed_mentions=NO_PING)
+        await channel.send(view=closing_view(), allowed_mentions=NO_PING)
         return
     if phase == "released":
         await channel.send(view=released_view(row), allowed_mentions=discord.AllowedMentions(
