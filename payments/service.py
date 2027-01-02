@@ -73,6 +73,30 @@ class PaymentService:
     def statement(self, user_id, limit=10):
         return self.db.all("SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT ?", user_id, limit)
 
+    def profile_stats(self, guild_id, user_id, month_start):
+        """Números do /perfil. Só conta negociação concluída (valor liberado ao vendedor).
+
+        Cada negociação é uma linha, então nunca conta duas vezes. Canceladas, reembolsadas,
+        divididas por disputa e em aberto ficam de fora. Os valores são os do item, sem a taxa.
+        """
+        done = "FROM transactions WHERE guild_id=? AND status='released'"
+        trades = self.db.one(f"SELECT COUNT(*) n {done} AND (buyer_id=? OR seller_id=?)",
+                             guild_id, user_id, user_id)["n"]
+
+        def ranking(since):
+            totals = {row["seller_id"]: row["total"] for row in self.db.all(
+                f"SELECT seller_id, SUM(price_cents) total {done} AND released_at >= ? GROUP BY seller_id",
+                guild_id, since)}
+            mine = totals.get(user_id, 0)
+            # empate divide a mesma posição
+            return mine, 1 + sum(total > mine for total in totals.values()) if mine else None
+
+        total, rank = ranking("")
+        month, month_rank = ranking(month_start)
+        biggest = self.db.one(f"SELECT COALESCE(MAX(price_cents),0) n {done} AND seller_id=?", guild_id, user_id)["n"]
+        return {"trades": trades, "total_cents": total, "rank": rank, "biggest_cents": biggest,
+                "month_cents": month, "month_rank": month_rank}
+
     # ---------- cobrança ----------
     def open_negotiation(self, *, guild_id, channel_id, ticket_code, buyer_id, seller_id, product, price_cents, mm_fee_cents):
         """Grava a negociação confirmada pelos dois lados e já gera o código da cobrança. Retorna o id."""

@@ -16,6 +16,7 @@ os.environ["DATABASE_PATH"] = os.path.join(tempfile.mkdtemp(), "bot.db")
 import discord  # noqa: E402
 
 import main  # noqa: E402
+import perfil
 from payments import db, money, ui  # noqa: E402
 from payments.service import PaymentError, PaymentService  # noqa: E402
 from payments.manual import ManualGateway  # noqa: E402
@@ -372,6 +373,39 @@ class DiscordAndBot(Base):
         names = {call.args[0].name for call in bot.tree.add_command.call_args_list}
         self.assertEqual(names, {"confirmar_pagamento", "confirmar_entrega", "confirmar_saque", "reembolsar",
                                  "consultar_transacao", "carteira", "sacar"})
+
+
+class Profile(Base):
+    def test_only_released_sales_count_and_ranks_by_money(self):
+        month = perfil.month_start()
+        empty = self.service.profile_stats(GUILD, SELLER, month)
+        self.assertEqual(empty, {"trades": 0, "total_cents": 0, "rank": None, "biggest_cents": 0,
+                                 "month_cents": 0, "month_rank": None})
+        for number, cents in enumerate((5000, 6000, 3000), 1):
+            self.released(channel=number, code=f"MM-{number}", price=cents)
+        old = self.released(channel=4, code="MM-4", price=20000)
+        self.service.db.run("UPDATE transactions SET released_at='2000-01-01T00:00:00+00:00', seller_id=? WHERE id=?",
+                            OTHER, old["id"])
+        self.negotiation(channel=5, code="MM-5")  # aguardando pagamento
+        self.paid(channel=6, code="MM-6")  # ainda não concluída
+        refunded = self.paid(channel=7, code="MM-7")
+        self.service.refund(refunded["id"], ADMIN, GUILD)
+        split = self.paid(channel=8, code="MM-8")
+        self.service.open_dispute(split["id"], BUYER, "problema na entrega")
+        self.service.resolve(split["id"], "split", ADMIN, "ambos", GUILD)
+
+        self.assertEqual(self.service.profile_stats(GUILD, SELLER, month),
+                         {"trades": 3, "total_cents": 14000, "rank": 2, "biggest_cents": 6000,
+                          "month_cents": 14000, "month_rank": 1})
+        other = self.service.profile_stats(GUILD, OTHER, month)
+        self.assertEqual((other["rank"], other["month_rank"], other["month_cents"]), (1, None, 0))
+        buyer = self.service.profile_stats(GUILD, BUYER, month)
+        self.assertEqual((buyer["trades"], buyer["total_cents"], buyer["rank"]), (4, 0, None))
+        self.assertEqual(self.service.profile_stats(999, SELLER, month)["trades"], 0)
+
+    def test_month_starts_at_brasilia_midnight(self):
+        moment = main.datetime(2027, 2, 1, 2, 0, tzinfo=main.timezone.utc)  # ainda é janeiro no Brasil
+        self.assertEqual(perfil.month_start(moment), "2027-01-01T03:00:00+00:00")
 
 
 class ItemAndAmount(Base):
