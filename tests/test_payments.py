@@ -718,6 +718,7 @@ class Finalize(Base):
         member.guild_permissions = discord.Permissions(administrator=staff)
         log_channel = mock.Mock(spec=discord.TextChannel)
         log_channel.send = mock.AsyncMock()
+        self.log_channel = log_channel
         guild = SimpleNamespace(id=GUILD, get_channel=lambda _i: log_channel, get_member=lambda _i: None)
         channel = SimpleNamespace(id=CHANNEL, guild=guild, delete=mock.AsyncMock(), created_at=main.datetime.now(
             main.timezone.utc))
@@ -751,6 +752,25 @@ class Finalize(Base):
         self.assertEqual(self.service.tx(tx)["status"], "released")  # os dados ficam
         self.assertEqual(self.service.db.one("SELECT action FROM audit_log")["action"],
                          "ticket_finalizado_manualmente")
+
+    def private_log(self):
+        return str(self.log_channel.send.call_args_list[0].kwargs["view"].to_components())
+
+    async def test_log_shows_dispute_winner_staff_and_destination(self):
+        tx = self.paid()["id"]
+        self.service.open_dispute(tx, BUYER, "item não entregue")
+        dispute = self.service.db.one("SELECT id FROM disputes")["id"]
+        self.service.assume("dispute", dispute, GUILD, STAFF, "staff")
+        self.service.resolve(tx, "refund", ADMIN, "vencedor: comprador", GUILD)
+        await self.run_close(staff=True)
+        row, text = self.service.tx(tx), self.private_log()
+        for expected in (f"**Valor Total:** R$ {main.money_text(row['price_cents'] / 100)}",
+                         f"**Taxa do MM:** R$ {main.money_text(row['mm_fee_cents'] / 100)}",
+                         f"Vencedor: Comprador <@{BUYER}> (`{BUYER}`)",
+                         f"<@{STAFF}> (atendimento) e <@{ADMIN}> (resolução)",
+                         f"Valor reembolsado ao comprador <@{BUYER}>"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Após A Taxa", text)
 
 
 class Migration(unittest.TestCase):

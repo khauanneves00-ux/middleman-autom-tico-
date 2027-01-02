@@ -2323,6 +2323,43 @@ async def finalize_ticket(channel, actor):
         closing_tickets.discard(channel.id)
 
 
+def log_additional_lines(tx, dispute, actor):
+    """Disputa, atendente e status da log privada."""
+    def person(user_id):
+        return f"<@{user_id}> (`{user_id}`)"
+
+    winner = "Nenhuma"
+    attendants = []
+    if dispute:
+        if dispute["winner_id"]:
+            role = "Comprador" if dispute["winner_id"] == tx["buyer_id"] else "Vendedor"
+            winner = f"Vencedor: {role} {person(dispute['winner_id'])}"
+        if dispute["staff_id"]:
+            attendants.append(f"<@{dispute['staff_id']}> (atendimento)")
+        if dispute["resolved_by"]:
+            attendants.append(f"<@{dispute['resolved_by']}> (resolução)")
+    elif tx:
+        support = payments.service.db.one(
+            "SELECT staff_id FROM support_requests WHERE transaction_id=? AND staff_id IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1", tx["id"])
+        if support:
+            attendants.append(f"<@{support['staff_id']}>")
+    if not attendants:
+        attendants.append(actor.mention if actor else "Automático")
+
+    if not tx:
+        status = "Sem pagamento"
+    elif tx["status"] == "released":
+        status = f"Valor repassado ao vendedor <@{tx['seller_id']}>"
+    elif tx["status"] == "refunded":
+        status = f"Valor reembolsado ao comprador <@{tx['buyer_id']}>"
+    else:
+        status = "Pagamento não concluído"
+    return (f"• **Disputa:** {winner}\n"
+            f"• **Atendente:** {' e '.join(attendants)}\n"
+            f"• **Status:** {status}")
+
+
 async def _finalize_ticket(channel, actor):
     guild = channel.guild
     record = get_ticket(channel.id)
@@ -2366,6 +2403,9 @@ async def _finalize_ticket(channel, actor):
         transcript_buffer, transcript_name = await create_ticket_transcript(
             channel, ticket_code, closed_by, data
         )
+        # A taxa cobrada é a que ficou gravada na negociação, mesmo que as faixas mudem depois.
+        fee_text = (f"R$ {money_text(Decimal(tx['mm_fee_cents']) / 100)}" if tx
+                    else calculate_middleman_fee(guild.id, amount)[1])
         private_log_view = log_components_view(
             "Informações Do Middleman",
             (
@@ -2376,13 +2416,10 @@ async def _finalize_ticket(channel, actor):
             ),
             [
                 ("Pagamento",
-                 f"• **Taxa Do MM:** {calculate_middleman_fee(guild.id, amount)[1]}\n"
-                 f"• **Valor Após A Taxa:** {calculate_middleman_fee(guild.id, amount)[2]}\n"
+                 f"• **Valor Total:** {format_brl_display(amount)}\n"
+                 f"• **Taxa do MM:** {fee_text}\n"
                  f"• **Vendedor:** {f'<@{receiver_id}>' if receiver_id else 'Não informado'}"),
-                ("Adicionais",
-                 f"• **Disputa:** {('vencedor <@%s>' % dispute['winner_id']) if dispute and dispute['winner_id'] else 'Nenhuma'}\n"
-                 f"• **Atendente:** {actor.mention if actor else 'Automático'}\n"
-                 f"• **Status:** {tx['status'] if tx else 'sem pagamento'}"),
+                ("Adicionais", log_additional_lines(tx, dispute, actor)),
             ],
             icon="an_documento"
         )
