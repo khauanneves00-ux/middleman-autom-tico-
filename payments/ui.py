@@ -87,7 +87,7 @@ async def setup(discord_bot, helpers, database_path):
         return
     service = PaymentService(Database(simulation_path(database_path)), SimulatedGateway())
     guild_id_enabled = int(guild or 0)
-    bot.add_dynamic_items(PayButton, StaffButton)
+    bot.add_dynamic_items(PayButton, StaffButton, WalletButton, StatementButton)
     for command in COMMANDS:
         bot.tree.add_command(command)
     bot._payments_task = asyncio.create_task(resend_loop())
@@ -288,9 +288,15 @@ def released_view(row):
     deadline = f"-# Este ticket será excluído em {DELETE_MINUTES} minutos."
     reason = release_reason(row)
     body = (f"<@{row['seller_id']}>, {reason} O valor da negociação ({brl(row['seller_cents'])}) foi transferido com "
-            "sucesso para a sua carteira.\n\nVocê já pode acessar sua Wallet (/painel wallet) e solicitar o saque "
+            "sucesso para a sua carteira.\n\nVocê já pode acessar sua Wallet ({wallet_hint(row['guild_id'])}) e solicitar o saque "
             "do saldo disponível.")
     return box(text(f"# Pagamento liberado com sucesso!\n{quote(body)}\n{deadline}"))
+
+
+def concluded_view():
+    return notice("Middleman Concluído",
+                  "O atendimento do Middleman foi concluído com sucesso. O saldo já foi depositado na carteira do "
+                  f"vendedor e o ticket de Middleman será encerrado automaticamente em {DELETE_MINUTES} minutos.")
 
 
 def dispute_registered_view():
@@ -313,9 +319,9 @@ def assumed_dm_view(row):
     link = discord.ui.Button(label="Acessar Ticket", emoji=icon("pp_conferir"),
                              url=f"https://discord.com/channels/{row['guild_id']}/{row['channel_id']}")
     return notice("Um Staff Assumiu a Disputa!",
-                  "Um membro da equipe de suporte do servidor assumiu a responsabilidade pelo atendimento da sua "
-                  "disputa.\n\nEle irá analisar o ocorrido e acompanhar a situação para buscar uma solução "
-                  "adequada.\n\nAgradecemos pela paciência.", buttons=(link,))
+                  "Um membro da equipe de suporte assumiu o atendimento da sua disputa. Ele analisará o ocorrido e "
+                  "acompanhará a situação para buscar uma solução adequada. Agradecemos pela paciência.",
+                  buttons=(link,))
 
 
 BUTTONS = {  # ação -> (rótulo, estilo, emoji)
@@ -609,10 +615,11 @@ async def show_flow(channel, row, phase):
     if phase == "released":
         await channel.send(view=released_view(row), allowed_mentions=discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(row["seller_id"])]))
+        await channel.send(view=concluded_view(), allowed_mentions=NO_PING)
     else:
         await channel.send(view=notice(
             "Negociação Reembolsada", f"<@{row['buyer_id']}>, {brl(row['total_cents'])} foram creditados na sua "
-            f"carteira (/painel wallet).\n-# Este ticket será excluído em {DELETE_MINUTES} minutos.", RED),
+            f"carteira ({wallet_hint(row['guild_id'])}).\n-# Este ticket será excluído em {DELETE_MINUTES} minutos.", RED),
             allowed_mentions=NO_PING)
 
 
@@ -692,8 +699,6 @@ def staff_card(kind, record_id):
     if not closed:
         buttons.append(StaffButton("take", kind, record_id, disabled=bool(row["staff_id"])))
     buttons.append(StaffButton("view", kind, record_id))
-    if kind == "dispute":
-        buttons.append(StaffButton("code", kind, record_id))
     return box(text(f"# {title}"), discord.ui.Separator(), *sections,
                Collapsible("Ver o que cada botão faz", CARD_HELP[kind]), discord.ui.ActionRow(*buttons))
 
@@ -740,10 +745,9 @@ async def notify_staff(row):
 
 
 class StaffButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r"mmstaff:(?P<action>take|view|code):(?P<kind>dispute|support):(?P<id>[0-9]+)"):
+                  template=r"mmstaff:(?P<action>take|view):(?P<kind>dispute|support):(?P<id>[0-9]+)"):
     def __init__(self, action, kind, record_id, disabled=False):
-        label, emoji = {"take": (CARDS[kind][2], "pp_confirmar"), "view": ("Visualizar Ticket", "pp_conferir"),
-                        "code": ("Copiar Código", "ic_documento")}[action]
+        label, emoji = {"take": (CARDS[kind][2], "pp_confirmar"), "view": ("Visualizar Ticket", "pp_conferir")}[action]
         style = discord.ButtonStyle.secondary
         if action == "take":  # o Discord não tem botão roxo: "primary" é o tom mais próximo
             style = discord.ButtonStyle.primary if kind == "dispute" else discord.ButtonStyle.success
@@ -769,8 +773,6 @@ async def handle_staff(interaction, action, kind, record_id):
     cfg = core["get_config"](interaction.guild_id)
     if not core["is_staff_member"](interaction.user, cfg):
         raise PaymentError("Somente membros autorizados da equipe podem usar este botão.")
-    if action == "code":
-        return await reply(interaction, f"```\n{row['ticket_code']}\n```")
     if action == "view":  # só o link: não assume nem altera nada
         link = f"https://discord.com/channels/{row['guild_id']}/{row['channel_id']}"
         if not core["get_ticket"](row["channel_id"]):
@@ -787,8 +789,7 @@ async def handle_staff(interaction, action, kind, record_id):
     if channel is None:
         return
     title, body = (("Disputa Assumida pela Equipe",
-                    f"O membro da equipe <@{interaction.user.id}> assumiu a responsabilidade pelo atendimento desta "
-                    "disputa.\n\nEm breve, ele irá analisar as informações e auxiliar na resolução do problema.")
+                    f"<@{interaction.user.id}> assumiu o atendimento desta disputa.")
                    if kind == "dispute" else
                    ("Atendimento Assumido",
                     f"O membro da equipe <@{interaction.user.id}> assumiu seu atendimento.\n\nEm breve, ele irá "
@@ -840,7 +841,7 @@ def wallet_view(user_id):
     async def ask(interaction):
         if interaction.user.id != user_id:
             return await reply(interaction, "Esta carteira não é sua.")
-        await interaction.response.send_modal(WithdrawModal())
+        await interaction.response.send_modal(WithdrawModal(service.balances(user_id)["available_cents"]))
 
     button.callback = ask
     items.append(discord.ui.ActionRow(button))
@@ -848,13 +849,131 @@ def wallet_view(user_id):
 
 
 class WithdrawModal(discord.ui.Modal, title="Solicitar Saque"):
-    amount = discord.ui.TextInput(label="Valor do saque", placeholder="Ex.: 35,00", max_length=16)
-    kind = discord.ui.Label(text="Tipo da chave PIX", component=discord.ui.Select(options=[
-        discord.SelectOption(label=KEY_LABELS[t], value=t) for t in PIX_KEY_TYPES]))
-    key = discord.ui.TextInput(label="Chave PIX fictícia (não use a real)", max_length=255)
+    def __init__(self, available_cents):
+        super().__init__()
+        self.key = discord.ui.TextInput(label="Chave Pix", placeholder="Simulação: não use sua chave real",
+                                        max_length=255)
+        self.kind = discord.ui.Label(text="Tipo de Chave Pix", component=discord.ui.Select(options=[
+            discord.SelectOption(label=KEY_LABELS[t], value=t) for t in PIX_KEY_TYPES]))
+        self.amount = discord.ui.TextInput(label="Valor do Saque", placeholder="Ex.: 35,00", max_length=16)
+        for item in (text(f"Saldo disponível para saque: {brl(available_cents)}"), self.key, self.kind, self.amount):
+            self.add_item(item)
 
     async def on_submit(self, interaction):
+        # O saque usa sempre a carteira de quem enviou o formulário.
         await start_withdrawal(interaction, str(self.amount), self.kind.component.values[0], str(self.key))
+
+
+# ============================================================
+# PAINEL PÚBLICO DA WALLET
+# ============================================================
+WALLET_BUTTONS = {"withdraw": ("Sacar", "💸", discord.ButtonStyle.success),
+                  "balance": ("Ver Saldo", "💰", discord.ButtonStyle.secondary),
+                  "statement": ("Ver Extrato", "📄", discord.ButtonStyle.secondary)}
+STATEMENT_PAGE = 5
+
+
+class WalletButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"mmwallet:(?P<action>withdraw|balance|statement)"):
+    def __init__(self, action):
+        label, emoji, style = WALLET_BUTTONS[action]
+        super().__init__(discord.ui.Button(label=label, emoji=emoji, style=style, custom_id=f"mmwallet:{action}"))
+        self.action = action
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["action"])
+
+    async def callback(self, interaction):
+        await handle_wallet(interaction, self.action)
+
+
+async def handle_wallet(interaction, action):
+    """Tudo é calculado a partir de quem clicou e respondido só para essa pessoa."""
+    if not enabled(interaction.guild_id):
+        return await reply(interaction, "Os pagamentos não estão ativos neste servidor.")
+    user = interaction.user.id
+    if action == "statement":
+        return await interaction.response.send_message(view=statement_view(user), ephemeral=True)
+    wallet = service.balances(user)
+    if action == "balance":
+        return await interaction.response.send_message(
+            f"Seu saldo atualmente é **{brl(wallet['available_cents'])}**.", ephemeral=True)
+    if wallet["blocked"]:
+        return await reply(interaction, BLOCKED)
+    await interaction.response.send_modal(WithdrawModal(wallet["available_cents"]))
+
+
+def statement_view(user_id, page=0):
+    """Saques concluídos da própria pessoa, cinco por página."""
+    total = service.db.one("SELECT COUNT(*) n FROM withdrawals WHERE user_id=? AND status='paid'", user_id)["n"]
+    pages = max(1, -(-total // STATEMENT_PAGE))
+    page = min(max(page, 0), pages - 1)
+    rows = service.db.all("SELECT * FROM withdrawals WHERE user_id=? AND status='paid' ORDER BY updated_at DESC, id DESC"
+                          " LIMIT ? OFFSET ?", user_id, STATEMENT_PAGE, page * STATEMENT_PAGE)
+    items = [text("# Extrato" + (f"\n-# Página {page + 1} de {pages}" if pages > 1 else ""))]
+    if not rows:
+        items.append(text("> Você ainda não tem saques concluídos."))
+    for number, row in enumerate(rows, page * STATEMENT_PAGE + 1):
+        items += [discord.ui.Separator(), text(
+            f"**Saque {number:02d}**\n* **Valor:** {brl(row['amount_cents'])}\n"
+            f"* **Chave Pix:** {safe(row['pix_key'])}\n"
+            f"* **Data:** <t:{int(datetime.fromisoformat(row['updated_at']).timestamp())}:f>")]
+    if pages > 1:
+        items.append(discord.ui.ActionRow(
+            *[StatementButton(target, label, emoji, disabled=not 0 <= target < pages)
+              for target, label, emoji in ((page - 1, "Anterior", "ic_esquerda"), (page + 1, "Próxima", "ic_direita"))]))
+    return box(*items, mark=True)
+
+
+class StatementButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mmextrato:(?P<page>-?[0-9]+)"):
+    def __init__(self, page, label="Página", emoji=None, disabled=False):
+        super().__init__(discord.ui.Button(label=label, emoji=icon(emoji) if emoji else None, disabled=disabled,
+                                           style=discord.ButtonStyle.secondary, custom_id=f"mmextrato:{page}"))
+        self.page = page
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["page"]))
+
+    async def callback(self, interaction):
+        # O dono do extrato é sempre quem clicou: a mensagem é privada e não guarda outro usuário.
+        await interaction.response.edit_message(view=statement_view(interaction.user.id, self.page))
+
+
+def wallet_channel(guild_id):
+    cfg = core["get_config"](guild_id)
+    return cfg["wallet_channel_id"] if "wallet_channel_id" in cfg.keys() else None
+
+
+def wallet_hint(guild_id):
+    channel_id = wallet_channel(guild_id)
+    return f"<#{channel_id}>" if channel_id else "/carteira"
+
+
+def wallet_panel_view():
+    return box(text("# Wallet\n> Consulte seu saldo, solicite saques e acompanhe o seu histórico financeiro "
+                    "pelos botões abaixo."),
+               discord.ui.ActionRow(*[WalletButton(action) for action in WALLET_BUTTONS]), mark=True)
+
+
+async def publish_wallet_panel(interaction):
+    """/painel wallet: só o dono do servidor, só no canal configurado."""
+    if not enabled(interaction.guild_id):
+        return await reply(interaction, "Os pagamentos não estão ativos neste servidor.")
+    if interaction.user.id != interaction.guild.owner_id:
+        return await reply(interaction, "Somente o proprietário do servidor pode publicar o painel da Wallet.")
+    channel_id = wallet_channel(interaction.guild_id)
+    if not channel_id:
+        return await reply(interaction, "Defina o canal da Wallet em /painel middleman > Configurações > "
+                                        "Disputas E Suporte.")
+    if interaction.channel_id != channel_id:
+        return await reply(interaction, f"Use este comando em <#{channel_id}>.")
+    try:
+        await interaction.channel.send(view=wallet_panel_view())
+    except discord.HTTPException:
+        return await reply(interaction, "Não consegui enviar o painel. Confira minhas permissões neste canal.")
+    await reply(interaction, "Painel da Wallet publicado.")
 
 
 async def open_wallet(interaction):

@@ -333,7 +333,8 @@ class DiscordAndBot(Base):
         self.assertEqual(self.wallet()["withdrawn_cents"], 3500)
         posted = [rendered(c.kwargs["view"]) for c in self.sent.call_args_list]
         order = ["Informações do Middleman", "Pagamento do Middleman", "Pagamento Efetuado com Sucesso",
-                 "Protocolos de Segurança", "Atendimento em Andamento", "Pagamento liberado com sucesso!"]
+                 "Protocolos de Segurança", "Atendimento em Andamento", "Pagamento liberado com sucesso!",
+                 "Middleman Concluído"]
         self.assertEqual(len(posted), len(order))
         for title, screen in zip(order, posted):
             self.assertIn(title, screen)
@@ -514,7 +515,7 @@ class StaffFlows(Base):
         card = self.channels[DISPUTES].screens()[-1]  # antes dele vai a menção, em mensagem separada
         for part in ("Solicitação de Disputa", "Informações do Middleman", "Detalhes da Disputa", "`MM-000001`",
                      f"<@{BUYER}>", "O item não foi entregue.", "Aguardando a equipe", "Assumir Disputa",
-                     "Visualizar Ticket", "Copiar Código"):
+                     "Visualizar Ticket"):
             self.assertIn(part, card)
         for user in (BUYER, SELLER):
             self.assertTrue(self.service.balances(user)["blocked"])
@@ -533,9 +534,7 @@ class StaffFlows(Base):
         for user in (OTHER, BUYER):
             with self.assertRaises(PaymentError):
                 await ui.handle_staff(self.click(user, DISPUTES), "take", "dispute", dispute)
-        copy = self.click(STAFF, DISPUTES)
-        await ui.handle_staff(copy, "code", "dispute", dispute)
-        self.assertIn("```\nMM-000001\n```", copy.response.send_message.call_args.args[0])
+        self.assertNotIn("Copiar Código", card)
         ui.send_dm.assert_not_called()
         await ui.handle_staff(self.click(STAFF, DISPUTES), "take", "dispute", dispute)
         self.assertEqual([c.args[0] for c in ui.send_dm.call_args_list], [BUYER, SELLER])
@@ -622,7 +621,54 @@ class StaffFlows(Base):
         call = self.click(SELLER)
         await ui.start_withdrawal(call, "35,00", "evp", "chave")
         self.assertIn("Aguardando confirmação", rendered(call.response.send_message.call_args.kwargs["view"]))
-        ui.WithdrawModal()  # o formulário do botão monta sem erro
+        ui.WithdrawModal(100)  # o formulário do botão monta sem erro
+
+
+class WalletPanel(StaffFlows):
+    async def test_publish_is_owner_only_in_the_configured_channel(self):
+        async def run(user, channel, configured):
+            self.cfg["wallet_channel_id"] = configured
+            call = self.click(user, channel)
+            call.guild = SimpleNamespace(owner_id=ADMIN)
+            call.channel = SimpleNamespace(send=mock.AsyncMock())
+            await ui.publish_wallet_panel(call)
+            return call.channel.send
+        for user, channel, configured in ((STAFF, LOGS, LOGS), (ADMIN, CHANNEL, LOGS), (ADMIN, LOGS, None)):
+            (await run(user, channel, configured)).assert_not_called()
+        view = (await run(ADMIN, LOGS, LOGS)).call_args.kwargs["view"]
+        for label in ("Sacar", "Ver Saldo", "Ver Extrato"):
+            self.assertIn(label, rendered(view))
+
+    async def test_balance_statement_and_pages_are_private(self):
+        self.released()
+        for _ in range(6):
+            row = self.withdraw(100)
+            self.service.simulate_withdrawal(row["id"], ADMIN, GUILD)
+        call = self.click(SELLER)
+        await ui.handle_wallet(call, "balance")
+        call.response.send_message.assert_awaited_once_with("Seu saldo atualmente é **R$ 29,00**.", ephemeral=True)
+        first, last = rendered(ui.statement_view(SELLER)), rendered(ui.statement_view(SELLER, 1))
+        self.assertEqual((first.count("**Saque "), last.count("**Saque ")), (5, 1))
+        self.assertIn("Próxima", first)
+        other = rendered(ui.statement_view(BUYER))
+        self.assertNotIn("chave-ficticia", other)
+        self.assertNotIn("Próxima", other)
+        modal = self.click(SELLER)
+        await ui.handle_wallet(modal, "withdraw")
+        self.assertIn("R$ 29,00", str(modal.response.send_modal.call_args.args[0].to_dict()))
+
+    async def test_release_sends_conclusion_once_and_schedules_deletion(self):
+        tx = await self.start()
+        self.service.confirm_receipt(tx, BUYER)
+        await ui.sync(tx)
+        await ui.sync(tx)
+        screens = self.channels[CHANNEL].screens()
+        self.assertEqual(sum("Middleman Concluído" in s for s in screens), 1)
+        self.assertGreater(self.service.tx(tx)["delete_at"], ui.later(4))
+
+
+for _name in [n for n in vars(StaffFlows) if n.startswith("test_")]:
+    setattr(WalletPanel, _name, None)
 
 
 class Finalize(Base):
