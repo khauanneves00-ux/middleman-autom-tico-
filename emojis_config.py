@@ -10,9 +10,8 @@ Cada valor pode ser:
 TITULOS = {
     "funcao": "pp_ticket",
     "item": "pp_editar",
-    "confirmar_item": "pp_conferir",
+    "conferencia": "pp_conferir",
     "valor": "pp_valor",
-    "confirmar_valor": "pp_conferir",
     "resumo": "pp_ticket",
     "confirmacao": "pp_confirmar",
     "confirmado": "pp_confirmar",
@@ -27,8 +26,7 @@ TITULOS = {
 BOTOES = {
     "comprador": "pp_valor",
     "vendedor": "pp_participante",
-    "confirmar_dado": "pp_confirmar",
-    "editar_dado": "pp_editar",
+    "editar_dado": "✏️",
     "confirmar_solicitacao": "pp_confirmar",
     "cancelar_solicitacao": "pp_cancelar",
     "qr": "ic_imagem",
