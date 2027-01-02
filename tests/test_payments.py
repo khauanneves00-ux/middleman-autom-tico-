@@ -366,52 +366,62 @@ class DiscordAndBot(Base):
 
 
 class ItemAndAmount(Base):
-    async def test_nothing_advances_before_confirming_and_edit_reuses_message(self):
+    async def test_single_conference_and_edit(self):
         data = {"payer": BUYER, "receiver": SELLER, "stage": "item", "item": None, "amount": None,
-                "workflow_message": SimpleNamespace(id=1), "stage_messages": {}}
-        posted = SimpleNamespace(id=50, edit=mock.AsyncMock(), delete=mock.AsyncMock())
-        channel = SimpleNamespace(id=CHANNEL, send=mock.AsyncMock(return_value=posted))
+                "workflow_message": SimpleNamespace(id=1, delete=mock.AsyncMock()), "stage_messages": {}}
+        posted = []
+
+        async def send(content=None, view=None):
+            message = SimpleNamespace(id=50 + len(posted), view=view, content=content,
+                                      edit=mock.AsyncMock(), delete=mock.AsyncMock())
+            posted.append(message)
+            return message
+
+        channel = SimpleNamespace(id=CHANNEL, send=send)
 
         def say(user, content):
             return main.on_message(SimpleNamespace(
-                id=900, author=SimpleNamespace(id=user, bot=False), guild=True, channel=channel,
+                id=900 + user, author=SimpleNamespace(id=user, bot=False), guild=True, channel=channel,
                 content=content, delete=mock.AsyncMock()))
 
-        async def click(field, action, user):
-            response = SimpleNamespace(send_message=mock.AsyncMock(), edit_message=mock.AsyncMock(),
-                                       defer=mock.AsyncMock())
-            await main.InputButton(CHANNEL, field, action).callback(
-                SimpleNamespace(user=SimpleNamespace(id=user), response=response, channel=channel))
-            return response
+        async def edit(user, item=None, amount=None):
+            modal = main.EditDealModal(CHANNEL, user)
+            self.assertEqual((modal.item is None, modal.amount is None), (user != SELLER, user != BUYER))
+            for field, value in ((modal.item, item), (modal.amount, amount)):
+                if field is not None:
+                    field._value = value
+            response = SimpleNamespace(send_message=mock.AsyncMock(), defer=mock.AsyncMock())
+            await modal.on_submit(SimpleNamespace(response=response, channel=channel))
 
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
                 mock.patch.object(main, "mark_ticket_activity"), \
                 mock.patch.object(main.bot, "process_commands", mock.AsyncMock()), \
-                mock.patch.object(main, "open_amount_stage", mock.AsyncMock()) as to_amount, \
-                mock.patch.object(main, "open_review_stage", mock.AsyncMock()) as to_review:
+                mock.patch.object(main.asyncio, "sleep", mock.AsyncMock()), \
+                mock.patch.object(main, "get_ticket", return_value={"guild_id": GUILD}), \
+                mock.patch.object(main, "calculate_middleman_fee", return_value=(main.Decimal("2"), "R$ 2,00", "")):
             await say(SELLER, "Skin rara")
-            self.assertEqual((data["stage"], data["item"]), ("item_confirm", None))
-            (await click("item", "confirm", BUYER)).defer.assert_not_called()
-            await click("item", "edit", SELLER)
-            await say(SELLER, "Skin lendária")
-            self.assertEqual(channel.send.await_count, 1)
-            self.assertIn("Skin lendária", rendered(posted.edit.call_args.kwargs["view"]))
-            to_amount.assert_not_called()
-            await click("item", "confirm", SELLER)
-            await click("item", "confirm", SELLER)
-            self.assertEqual(data["item"], "Skin lendária")
-            to_amount.assert_awaited_once()
-
-            data.update(stage="amount", input_confirmation=None)
-            await say(BUYER, "cem")
-            await say(BUYER, "muito")
-            self.assertEqual((data["stage"], channel.send.await_count), ("amount", 2))
-            await say(BUYER, "1.500")
-            self.assertEqual((data["stage"], data["amount"]), ("amount_confirm", None))
-            to_review.assert_not_called()
-            await click("amount", "confirm", BUYER)
-            self.assertEqual(data["amount"], "1500,00")
-            to_review.assert_awaited_once()
+            self.assertEqual((data["stage"], data["item"]), ("amount", "Skin rara"))
+            await say(BUYER, "150")
+            self.assertEqual((data["stage"], data["amount"]), ("review", "150,00"))
+            screens = [rendered(m.view) for m in posted]
+            self.assertEqual(sum("Conferência da Negociação" in screen for screen in screens), 1)
+            self.assertFalse(any("Confirmação do Item" in s or "Confirmação do Valor" in s for s in screens))
+            conference, summary = data["conference_message"], data["summary_message"]
+            count = len(posted)
+            await edit(SELLER, item="Skin lendária")
+            self.assertEqual(len(posted), count)  # atualiza, não duplica
+            data["attendance_confirmed"] = {SELLER}
+            await edit(BUYER, amount="abc")
+            self.assertEqual((data["amount"], data["attendance_confirmed"]), ("150,00", {SELLER}))
+            await edit(BUYER, amount="200")
+            self.assertEqual((data["amount"], data["attendance_confirmed"]), ("200,00", set()))
+            self.assertIn("confirmar novamente", posted[-1].content)
+            for message in (conference, summary):
+                latest = rendered(message.edit.call_args.kwargs["view"])
+                self.assertIn("Skin lendária", latest)
+                self.assertIn("200,00", latest)
+            await main.close_conference(CHANNEL, data)
+            self.assertNotIn("Editar", rendered(conference.edit.call_args.kwargs["view"]))
 
 
 class Migration(unittest.TestCase):

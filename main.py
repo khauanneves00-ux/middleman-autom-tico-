@@ -1131,8 +1131,7 @@ negotiations = {}
 
 INACTIVITY_STAGES = {
     "add_participant", "transition_participant_added", "roles", "transition_item",
-    "item", "item_confirm", "transition_amount", "amount", "amount_confirm",
-    "transition_review", "review"
+    "item", "transition_amount", "amount", "transition_review", "review"
 }
 
 
@@ -1296,37 +1295,23 @@ def safe_text(value):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
 
 
-def input_confirmation_layout(channel_id, field, editing=False):
-    """Confirmação do item ("item") ou do valor ("amount"). Editando, fica sem botões."""
+def conference_layout(channel_id, editable=True):
+    """Única conferência de item e valor. Depois de confirmada ou cancelada, fica sem o botão."""
     data = negotiations[channel_id]
-    is_item = field == "item"
-    value = data[f"pending_{field}"]
-    if editing:
-        what = "o nome do item" if is_item else "o valor"
-        return layout(
-            md(f"## {premium.title_text('item' if is_item else 'valor')}{'Editar Item' if is_item else 'Editar Valor'}\n"
-               f"**Envie novamente {what}** neste chat. A confirmação será atualizada nesta mesma mensagem."),
-            timeout=3600
-        )
-    if is_item:
-        title = f"{premium.title_text('confirmar_item')}Confirmação do Item"
-        body = f"Confira as informações que você enviou:\n\n**Item informado:**\n{safe_text(value)}"
-        hint = "Verifique se o **nome do item** está correto antes de prosseguir."
-    else:
-        title = f"{premium.title_text('confirmar_valor')}Confirmação do Valor"
-        body = ("Confira o valor informado para esta negociação:\n\n"
-                f"**Valor informado:**\n{format_brl_display(value)}")
-        hint = "Verifique se o valor corresponde ao que foi **combinado entre os participantes**."
-    return layout(
-        md(f"## {title}\n{body}"),
-        discord.ui.Separator(),
-        md(hint),
-        discord.ui.ActionRow(
-            InputButton(channel_id, field, "confirm"),
-            InputButton(channel_id, field, "edit")
-        ),
-        timeout=3600
-    )
+    items = [
+        md(f"## {premium.title_text('conferencia')}Conferência da Negociação\n"
+           "Confira as informações fornecidas antes de prosseguir com o atendimento:\n\n"
+           f"**Item informado:**\n{safe_text(data['item'])}\n\n"
+           f"**Valor informado:**\n{format_brl_display(data['amount'])}")
+    ]
+    if editable:
+        items += [
+            discord.ui.Separator(),
+            md("Verifique se todas as informações estão corretas. Caso encontre alguma divergência, utilize "
+               "o botão abaixo para realizar as alterações necessárias."),
+            discord.ui.ActionRow(EditDealButton(channel_id))
+        ]
+    return layout(*items, timeout=3600)
 
 
 def parse_money_decimal(value):
@@ -1545,7 +1530,7 @@ async def clear_stage_messages(channel, data):
     data["details_message"] = None
     data["summary_message"] = None
     data["workflow_message"] = None
-    data["input_confirmation"] = None
+    data["conference_message"] = None
     data["amount_warning"] = None
 
 
@@ -1760,21 +1745,6 @@ class MiddlemanRoleButton(discord.ui.Button):
                 await track_stage_message(data, details_msg)
                 await track_stage_message(data, prompt_msg)
 
-async def show_input_confirmation(channel, data, field):
-    """Publica a confirmação do item ou do valor, ou atualiza a que já existe."""
-    view = input_confirmation_layout(channel.id, field)
-    message = data.get("input_confirmation")
-    if message is not None:
-        try:
-            await message.edit(view=view)
-            return
-        except discord.NotFound:
-            pass
-    message = await channel.send(view=view)
-    data["input_confirmation"] = message
-    await track_stage_message(data, message)
-
-
 async def open_amount_stage(channel, data):
     await clear_stage_messages(channel, data)
     details_msg = await send_stage_message_once(
@@ -1793,6 +1763,10 @@ async def open_amount_stage(channel, data):
 
 async def open_review_stage(channel, data):
     await clear_stage_messages(channel, data)
+    conference = await send_stage_message_once(
+        channel, data, "review_conference", view=conference_layout(channel.id)
+    )
+    data["conference_message"] = conference
     summary = await send_stage_message_once(
         channel, data, "review_summary", view=summary_layout(channel.id)
     )
@@ -1806,43 +1780,89 @@ async def open_review_stage(channel, data):
     await track_stage_message(data, confirmation)
 
 
-class InputButton(discord.ui.Button):
-    """Confirmar ou Editar o item/valor digitado no chat."""
-    def __init__(self, channel_id, field, action):
-        confirm = action == "confirm"
-        super().__init__(label="Confirmar" if confirm else "Editar", style=discord.ButtonStyle.secondary,
-                         emoji=premium.button_emoji("confirmar_dado" if confirm else "editar_dado"))
+async def close_conference(channel_id, data):
+    """Negociação confirmada ou cancelada: a conferência fica no canal, sem o botão Editar."""
+    message = data.get("conference_message")
+    if message is None:
+        return
+    data.get("stage_messages", {}).pop(message.id, None)
+    try:
+        await message.edit(view=conference_layout(channel_id, editable=False))
+    except discord.HTTPException:
+        log.exception("Não foi possível atualizar a conferência do ticket %s.", channel_id)
+
+
+class EditDealModal(discord.ui.Modal, title="Editar Informações"):
+    """Cada participante edita o que informou: o vendedor o item, o comprador o valor."""
+    def __init__(self, channel_id, user_id):
+        super().__init__()
         self.channel_id = channel_id
-        self.field = field
-        self.action = action
+        data = negotiations[channel_id]
+        self.item = self.amount = None
+        if user_id == data["receiver"]:
+            self.item = discord.ui.TextInput(label="Item", default=data["item"], max_length=500)
+            self.add_item(self.item)
+        if user_id == data["payer"]:
+            self.amount = discord.ui.TextInput(label="Valor", default=str(data["amount"])[:100], max_length=100)
+            self.add_item(self.amount)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        data = negotiations.get(self.channel_id)
+        if not data or data.get("stage") != "review":
+            return await interaction.response.send_message(
+                "A negociação não pode mais ser editada.", ephemeral=True)
+        mark_ticket_activity(data)
+        changes = {}
+        if self.item is not None:
+            item = self.item.value.strip()
+            if not item:
+                return await interaction.response.send_message("Informe o nome do item.", ephemeral=True)
+            changes["item"] = item[:500]
+        if self.amount is not None:
+            cents = parse_cents(self.amount.value)
+            if not cents:
+                return await interaction.response.send_message(
+                    "**Valor não reconhecido.** Informe apenas o valor, por exemplo: **150,00**", ephemeral=True)
+            changes["amount"] = money_text(Decimal(cents) / 100)
+        changed = any(str(data[key]) != value for key, value in changes.items())
+        # Nada é aguardado entre a checagem da etapa e a gravação: ninguém confirma no meio.
+        data.update(changes)
+        # Quem já tinha confirmado confirmou outros dados.
+        reconfirm = changed and bool(data.get("attendance_confirmed"))
+        if reconfirm:
+            data["attendance_confirmed"].clear()
+        await interaction.response.defer()
+        if not changed:
+            return
+        for message, view in ((data.get("conference_message"), conference_layout(self.channel_id)),
+                              (data.get("summary_message"), summary_layout(self.channel_id))):
+            if message is not None:
+                try:
+                    await message.edit(view=view)
+                except discord.HTTPException:
+                    log.exception("Não foi possível atualizar o ticket %s.", self.channel_id)
+        if reconfirm:
+            notice = await interaction.channel.send(
+                "**As informações foram alteradas.** As duas partes precisam confirmar novamente.")
+            await track_stage_message(data, notice)
+
+
+class EditDealButton(discord.ui.Button):
+    def __init__(self, channel_id):
+        super().__init__(label="Editar", style=discord.ButtonStyle.secondary,
+                         emoji=premium.button_emoji("editar_dado"))
+        self.channel_id = channel_id
 
     async def callback(self, interaction):
         data = negotiations.get(self.channel_id)
-        if not data:
-            return await interaction.response.send_message("Esta negociação não está mais ativa.", ephemeral=True)
-        mark_ticket_activity(data)
-        role, name = ("receiver", "vendedor") if self.field == "item" else ("payer", "comprador")
-        if interaction.user.id != data[role]:
+        if not data or data.get("stage") != "review":
             return await interaction.response.send_message(
-                f"Somente o {name} pode confirmar ou editar esta informação.", ephemeral=True
-            )
-        if data.get("stage") != f"{self.field}_confirm":
-            return await interaction.response.send_message("Esta confirmação não está mais ativa.", ephemeral=True)
-
-        # A etapa muda antes de qualquer espera: um segundo clique não repete a transição.
-        if self.action == "edit":
-            data["stage"] = self.field
-            return await interaction.response.edit_message(
-                view=input_confirmation_layout(self.channel_id, self.field, editing=True))
-
-        data[self.field] = data[f"pending_{self.field}"]
-        data["stage"] = "transition_amount" if self.field == "item" else "transition_review"
-        await interaction.response.defer()
-        async with data.setdefault("stage_lock", asyncio.Lock()):
-            if self.field == "item":
-                await open_amount_stage(interaction.channel, data)
-            else:
-                await open_review_stage(interaction.channel, data)
+                "A negociação não pode mais ser editada.", ephemeral=True)
+        if interaction.user.id not in (data["payer"], data["receiver"]):
+            return await interaction.response.send_message(
+                "Somente o comprador e o vendedor podem editar.", ephemeral=True)
+        mark_ticket_activity(data)
+        await interaction.response.send_modal(EditDealModal(self.channel_id, interaction.user.id))
 
 
 class WorkflowActionButton(discord.ui.Button):
@@ -1888,6 +1908,7 @@ class WorkflowActionButton(discord.ui.Button):
                 keep_confirmation_message(data, interaction.message)
                 await interaction.response.send_message(
                     view=confirmation_response_layout(interaction.user.id, cancelled=True))
+                await close_conference(self.channel_id, data)
                 return
 
             if self.action == "confirm_attendance":
@@ -1900,6 +1921,7 @@ class WorkflowActionButton(discord.ui.Button):
                 await interaction.response.send_message(
                     view=confirmation_response_layout(interaction.user.id))
                 if all_confirmed:
+                    await close_conference(self.channel_id, data)
                     cfg = get_config(interaction.guild.id)
                     await send_log(
                         interaction.guild, cfg,
@@ -1930,9 +1952,9 @@ async def on_message(message):
                 if data["stage"] == "item" and message.author.id == data["receiver"]:
                     item = message.content.strip()
                     if item:
-                        data["pending_item"] = item[:500]
-                        data["stage"] = "item_confirm"
-                        await show_input_confirmation(message.channel, data, "item")
+                        data["item"] = item[:500]
+                        data["stage"] = "transition_amount"
+                        await open_amount_stage(message.channel, data)
                 elif data["stage"] == "amount" and message.author.id == data["payer"]:
                     amount = message.content.strip()
                     cents = parse_cents(amount)
@@ -1943,9 +1965,9 @@ async def on_message(message):
                                 "**Valor não reconhecido.** Envie apenas o valor, por exemplo: **150,00**")
                             await track_stage_message(data, data["amount_warning"])
                     elif amount:
-                        data["pending_amount"] = money_text(Decimal(cents) / 100)
-                        data["stage"] = "amount_confirm"
-                        await show_input_confirmation(message.channel, data, "amount")
+                        data["amount"] = money_text(Decimal(cents) / 100)
+                        data["stage"] = "transition_review"
+                        await open_review_stage(message.channel, data)
 
     await bot.process_commands(message)
 
@@ -2515,22 +2537,15 @@ async def pular_etapa(interaction: discord.Interaction):
         data["receiver"] = interaction.user.id
         data["stage"] = "item"
         new_view = item_prompt_layout(channel_id)
-    elif stage in ("item", "item_confirm"):
+    elif stage == "item":
         data["item"] = "Produto de demonstração"
         data["stage"] = "amount"
         return await update_workflow_message(interaction, amount_prompt_layout(channel_id))
-    elif stage in ("amount", "amount_confirm"):
-        data["amount"] = "R$ 100,00"
+    elif stage == "amount":
+        data["amount"] = "100,00"
+        data["stage"] = "transition_review"
         await interaction.response.defer()
-        await clear_stage_messages(interaction.channel, data)
-        summary_message = await interaction.channel.send(view=summary_layout(channel_id))
-        confirmation_message = await interaction.channel.send(view=confirmation_layout(channel_id))
-        data["stage"] = "review"
-        data["summary_message"] = summary_message
-        data["workflow_message"] = confirmation_message
-        await track_stage_message(data, summary_message)
-        await track_stage_message(data, confirmation_message)
-        return
+        return await open_review_stage(interaction.channel, data)
     elif stage == "review":
         return await update_workflow_message(interaction, confirmation_layout(channel_id))
     elif stage == "finished":
