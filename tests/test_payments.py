@@ -275,12 +275,12 @@ class DiscordAndBot(Base):
     async def test_screens_are_short_marked_and_have_no_gateway_fee(self):
         row = self.service.tx(self.negotiation())
         charge = rendered(ui.charge_view(row))
-        for part in ("## Pagamento do Middleman", "Status: Pendente", "QR Code", "Copiar PIX", "Verificar Pagamento"):
+        for part in ("# Pagamento do Middleman", "**Status:** Pendente", "QR Code", "Copiar PIX", "Verificar Pagamento"):
             self.assertIn(part, charge)
         for removed in ("Pagador", "Recebedor"):
             self.assertNotIn(removed, charge)
         approved = rendered(ui.charge_view(self.service.simulate_payment(row["id"], ADMIN, GUILD)))
-        self.assertIn("Status: Pago", approved)
+        self.assertIn("**Status:** Pago", approved)
         self.assertNotIn("QR Code", approved)
         screens = [charge, approved, rendered(ui.delivery_view(row)), rendered(ui.wallet_view(SELLER)),
                    rendered(ui.withdrawal_request(100, "x"))]
@@ -347,7 +347,7 @@ class DiscordAndBot(Base):
                       "Liberar Dinheiro", "Abrir Disputa", "Solicitar Suporte"):
             self.assertIn(title, posted[1])
         final = rendered(self.edit.call_args.kwargs["view"])
-        self.assertIn("Negociação Concluída\nO recebimento foi confirmado. O saldo está disponível", final)
+        self.assertIn("Negociação Concluída\n> O recebimento foi confirmado. O saldo está disponível", final)
         self.assertNotIn("Liberar Dinheiro", final)
 
     async def test_setup_needs_no_credentials_and_uses_separate_database(self):
@@ -366,7 +366,7 @@ class DiscordAndBot(Base):
 
 
 class ItemAndAmount(Base):
-    async def test_single_conference_and_edit(self):
+    async def test_goes_straight_to_the_summary(self):
         data = {"payer": BUYER, "receiver": SELLER, "stage": "item", "item": None, "amount": None,
                 "workflow_message": SimpleNamespace(id=1, delete=mock.AsyncMock()), "stage_messages": {}}
         posted = []
@@ -384,15 +384,6 @@ class ItemAndAmount(Base):
                 id=900 + user, author=SimpleNamespace(id=user, bot=False), guild=True, channel=channel,
                 content=content, delete=mock.AsyncMock()))
 
-        async def edit(user, item=None, amount=None):
-            modal = main.EditDealModal(CHANNEL, user)
-            self.assertEqual((modal.item is None, modal.amount is None), (user != SELLER, user != BUYER))
-            for field, value in ((modal.item, item), (modal.amount, amount)):
-                if field is not None:
-                    field._value = value
-            response = SimpleNamespace(send_message=mock.AsyncMock(), defer=mock.AsyncMock())
-            await modal.on_submit(SimpleNamespace(response=response, channel=channel))
-
         with mock.patch.dict(main.negotiations, {CHANNEL: data}), \
                 mock.patch.object(main, "mark_ticket_activity"), \
                 mock.patch.object(main.bot, "process_commands", mock.AsyncMock()), \
@@ -404,24 +395,10 @@ class ItemAndAmount(Base):
             await say(BUYER, "150")
             self.assertEqual((data["stage"], data["amount"]), ("review", "150,00"))
             screens = [rendered(m.view) for m in posted]
-            self.assertEqual(sum("Conferência da Negociação" in screen for screen in screens), 1)
-            self.assertFalse(any("Confirmação do Item" in s or "Confirmação do Valor" in s for s in screens))
-            conference, summary = data["conference_message"], data["summary_message"]
-            count = len(posted)
-            await edit(SELLER, item="Skin lendária")
-            self.assertEqual(len(posted), count)  # atualiza, não duplica
-            data["attendance_confirmed"] = {SELLER}
-            await edit(BUYER, amount="abc")
-            self.assertEqual((data["amount"], data["attendance_confirmed"]), ("150,00", {SELLER}))
-            await edit(BUYER, amount="200")
-            self.assertEqual((data["amount"], data["attendance_confirmed"]), ("200,00", set()))
-            self.assertIn("confirmar novamente", posted[-1].content)
-            for message in (conference, summary):
-                latest = rendered(message.edit.call_args.kwargs["view"])
-                self.assertIn("Skin lendária", latest)
-                self.assertIn("200,00", latest)
-            await main.close_conference(CHANNEL, data)
-            self.assertNotIn("Editar", rendered(conference.edit.call_args.kwargs["view"]))
+            self.assertFalse(any("Conferência" in screen or "Editar" in screen for screen in screens))
+            summary = rendered(data["summary_message"].view)
+            for part in ("# ", "* **Item:** Skin rara", "* **Valor:** R$ 150,00"):
+                self.assertIn(part, summary)
 
 
 class Migration(unittest.TestCase):

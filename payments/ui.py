@@ -148,9 +148,14 @@ def box(*items, colour=PURPLE, timeout=None, ref=None):
     return view
 
 
+def quote(body):
+    """Descrição como citação ("> "); campos em lista ficam como estão."""
+    return "\n".join(line if not line or line.startswith("* ") else f"> {line}" for line in body.split("\n"))
+
+
 def notice(title, body=None, colour=PURPLE, ref=None, buttons=(), timeout=None):
     """Mensagem padrão: título curto, no máximo uma linha de descrição e os botões."""
-    items = [text(f"## {title}" + (f"\n{body[:3800]}" if body else ""))]
+    items = [text(f"# {title}" + (f"\n{quote(body[:3800])}" if body else ""))]
     if buttons:
         items.append(discord.ui.ActionRow(*buttons))
     return box(*items, colour=colour, ref=ref, timeout=timeout)
@@ -172,10 +177,10 @@ def charge_view(row):
     if row["status"] == "pending":
         label = "Pendente"
     items = [text(
-        f"## {premium.title_text('pagamento')}Pagamento do Middleman\n"
-        f"<@{row['buyer_id']}>, confira abaixo as informações referentes à intermediação e realize o pagamento "
+        f"# {premium.title_text('pagamento')}Pagamento do Middleman\n"
+        f"> <@{row['buyer_id']}>, confira abaixo as informações referentes à intermediação e realize o pagamento "
         "para dar continuidade ao atendimento.\n\n"
-        f"* Valor Total: {brl(row['total_cents'])}\n* Status: {label}")]
+        f"* **Valor Total:** {brl(row['total_cents'])}\n* **Status:** {label}")]
     if row["status"] == "pending":
         items += [discord.ui.ActionRow(PayButton("qr", row["id"]), PayButton("copy", row["id"])),
                   discord.ui.ActionRow(PayButton("check", row["id"]))]
@@ -185,30 +190,30 @@ def charge_view(row):
 # 10, 11 e 12: uma única mensagem com três caixas, enviada quando o pagamento é confirmado.
 def delivery_view(row):
     view = box(text(
-        f"## {premium.title_text('sucesso')}Pagamento Efetuado com Sucesso\n"
-        f"<@{row['seller_id']}>, o pagamento foi confirmado e o valor já está retido pela intermediação. "
+        f"# {premium.title_text('sucesso')}Pagamento Efetuado com Sucesso\n"
+        f"> <@{row['seller_id']}>, o pagamento foi confirmado e o valor já está retido pela intermediação. "
         "Você já pode prosseguir com a entrega do item negociado."), ref=row["ticket_code"])
     view.add_item(discord.ui.Container(text(
-        f"## {premium.title_text('protocolos')}Protocolos de Segurança\n"
-        "Para garantir a segurança da negociação e facilitar a resolução de possíveis conflitos, siga "
+        f"# {premium.title_text('protocolos')}Protocolos de Segurança\n"
+        "> Para garantir a segurança da negociação e facilitar a resolução de possíveis conflitos, siga "
         "atentamente as orientações abaixo:\n\n"
-        "* Negociação: Todas as etapas devem ocorrer exclusivamente dentro do Ticket de Middleman, garantindo o "
+        "* **Negociação:** Todas as etapas devem ocorrer exclusivamente dentro do Ticket de Middleman, garantindo o "
         "registro das informações e evitando possíveis divergências entre as partes.\n"
-        "* Comprovação da Entrega: Registre a entrega do produto ou o fornecimento das informações de acesso. "
+        "* **Comprovação da Entrega:** Registre a entrega do produto ou o fornecimento das informações de acesso. "
         "Essas evidências poderão ser utilizadas pela equipe para analisar e solucionar eventuais problemas.\n"
-        "* Compartilhamento de Informações Pessoais: Não compartilhe CPF, dados bancários, números de telefone, "
+        "* **Compartilhamento de Informações Pessoais:** Não compartilhe CPF, dados bancários, números de telefone, "
         "nomes completos ou outras informações sensíveis com a outra parte, evitando possíveis conflitos, ameaças "
         "ou tentativas de coação. Todas as transações são realizadas diretamente pelo bot, dispensando a "
         "exposição de dados pessoais ou bancários entre os participantes e reduzindo o risco de vazamento de "
         "informações sigilosas."), accent_colour=discord.Colour(PURPLE)))
     view.add_item(discord.ui.Container(
-        text(f"## {premium.title_text('andamento')}Atendimento em Andamento\n"
-             "Após a conclusão da entrega do item, selecione a opção correspondente para dar continuidade ao "
+        text(f"# {premium.title_text('andamento')}Atendimento em Andamento\n"
+             "> Após a conclusão da entrega do item, selecione a opção correspondente para dar continuidade ao "
              "atendimento:\n\n"
-             "* Liberar Dinheiro: Confirme a conclusão da negociação para liberar o pagamento ao vendedor.\n"
-             "* Abrir Disputa: Utilize esta opção caso ocorra alguma divergência ou problema durante a "
+             "* **Liberar Dinheiro:** Confirme a conclusão da negociação para liberar o pagamento ao vendedor.\n"
+             "* **Abrir Disputa:** Utilize esta opção caso ocorra alguma divergência ou problema durante a "
              "negociação.\n"
-             "* Solicitar Suporte: Contate a equipe de suporte para obter assistência durante o atendimento."),
+             "* **Solicitar Suporte:** Contate a equipe de suporte para obter assistência durante o atendimento."),
         discord.ui.ActionRow(PayButton("confirm", row["id"]), PayButton("dispute", row["id"]),
                              PayButton("support", row["id"])),
         accent_colour=discord.Colour(PURPLE)))
@@ -537,7 +542,7 @@ async def sacar(interaction: discord.Interaction, valor: str, tipo: app_commands
 
 
 def withdrawal_request(amount_cents, status, **kwargs):
-    return notice("Solicitar Saque", f"**Valor:** {brl(amount_cents)}\n**Status:** {status}", **{"timeout": 120, **kwargs})
+    return notice("Solicitar Saque", f"* **Valor:** {brl(amount_cents)}\n* **Status:** {status}", **{"timeout": 120, **kwargs})
 
 
 def withdrawal_notice(row):

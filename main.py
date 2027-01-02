@@ -577,7 +577,7 @@ class TicketControlView(discord.ui.LayoutView):
     def __init__(self):
         super().__init__(timeout=None)
         self.add_item(box(
-            md(f"## {em('pp_ticket')}Atendimento Aberto\nDescreva sua solicitação."),
+            md(f"# {em('pp_ticket')}Atendimento Aberto\n> Descreva sua solicitação."),
             discord.ui.ActionRow(CloseTicketButton())
         ))
 
@@ -1195,13 +1195,10 @@ async def auto_close_inactive_ticket(channel, data):
             data["last_activity"] = asyncio.get_running_loop().time()
             return
     try:
-        await channel.send(
-            view=log_components_view(
-                "Ticket Fechado Por Inatividade",
-                "Este ticket foi fechado automaticamente porque não houve atividade dentro do prazo configurado, antes da confirmação dos dois participantes.",
-                icon="ic_relogio"
-            )
-        )
+        await channel.send(view=layout(md(
+            f"# {em('ic_relogio')}Ticket Fechado Por Inatividade\n"
+            "> Este ticket foi fechado automaticamente porque não houve atividade dentro do prazo configurado, "
+            "antes da confirmação dos dois participantes.")))
     except discord.HTTPException:
         pass
     record_ticket_history(guild.id, record, data)
@@ -1250,9 +1247,9 @@ def role_layout(channel_id):
     buyer = f" <@{data['payer']}>" if data["payer"] else ""
     seller = f" <@{data['receiver']}>" if data["receiver"] else ""
     return layout(
-        md(f"## {premium.title_text('funcao')}Defina Suas Funções\n"
-           "Selecione a função que corresponde à sua participação nesta negociação de Middleman:\n\n"
-           f"* Vendedor:{seller}\n* Comprador:{buyer}"),
+        md(f"# {premium.title_text('funcao')}Defina Suas Funções\n"
+           "> Selecione a função que corresponde à sua participação nesta negociação de Middleman:\n\n"
+           f"* **Vendedor:**{seller}\n* **Comprador:**{buyer}"),
         discord.ui.ActionRow(
             MiddlemanRoleButton(channel_id, "payer", "Sou o Comprador"),
             MiddlemanRoleButton(channel_id, "receiver", "Sou o Vendedor")
@@ -1265,10 +1262,10 @@ def transaction_details_layout(channel_id):
     item = f" {safe_text(data['item'])}" if data["item"] else ""
     amount = f" {format_brl_display(data['amount'])}" if data["amount"] else ""
     return layout(
-        md(f"## {premium.title_text('negociacao')}Informações da Negociação\n"
-           "Informe os dados referentes à negociação para que o atendimento de Middleman possa prosseguir "
+        md(f"# {premium.title_text('negociacao')}Informações da Negociação\n"
+           "> Informe os dados referentes à negociação para que o atendimento de Middleman possa prosseguir "
            "corretamente:\n\n"
-           f"* Item:{item}\n* Valor:{amount}"),
+           f"* **Item:**{item}\n* **Valor:**{amount}"),
         timeout=3600
     )
 
@@ -1276,8 +1273,8 @@ def transaction_details_layout(channel_id):
 def item_prompt_layout(channel_id):
     data = negotiations[channel_id]
     return layout(
-        md(f"## {premium.title_text('item')}Item\n"
-           "Informe o item que será negociado diretamente no chat do ticket."),
+        md(f"# {premium.title_text('item')}Item\n"
+           "> Informe o item que será negociado diretamente no chat do ticket."),
         timeout=3600, mention=f"<@{data['receiver']}>"
     )
 
@@ -1285,33 +1282,14 @@ def item_prompt_layout(channel_id):
 def amount_prompt_layout(channel_id):
     data = negotiations[channel_id]
     return layout(
-        md(f"## {premium.title_text('valor')}Valor\n"
-           "Informe o valor que será ofertado diretamente no chat do ticket."),
+        md(f"# {premium.title_text('valor')}Valor\n"
+           "> Informe o valor que será ofertado diretamente no chat do ticket."),
         timeout=3600, mention=f"<@{data['payer']}>"
     )
 
 
 def safe_text(value):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
-
-
-def conference_layout(channel_id, editable=True):
-    """Única conferência de item e valor. Depois de confirmada ou cancelada, fica sem o botão."""
-    data = negotiations[channel_id]
-    items = [
-        md(f"## {premium.title_text('conferencia')}Conferência da Negociação\n"
-           "Confira as informações fornecidas antes de prosseguir com o atendimento:\n\n"
-           f"**Item informado:**\n{safe_text(data['item'])}\n\n"
-           f"**Valor informado:**\n{format_brl_display(data['amount'])}")
-    ]
-    if editable:
-        items += [
-            discord.ui.Separator(),
-            md("Verifique se todas as informações estão corretas. Caso encontre alguma divergência, utilize "
-               "o botão abaixo para realizar as alterações necessárias."),
-            discord.ui.ActionRow(EditDealButton(channel_id))
-        ]
-    return layout(*items, timeout=3600)
 
 
 def parse_money_decimal(value):
@@ -1413,21 +1391,21 @@ def summary_layout(channel_id):
     fee_text = f"R$ {money_text(fee_decimal)}" if fee_label.startswith("R$") else fee_label
     simulation = f"\n-# {payments.SIM}" if payments.enabled(guild_id) else ""
     return layout(
-        md(f"## {premium.title_text('resumo')}Informações Do Atendimento\n"
-           "Participantes:\n\n"
-           f"* Vendedor: <@{d['receiver']}>\n* Comprador: <@{d['payer']}>\n\n"
-           "Informações:\n\n"
-           f"* Item: {safe_text(d['item'])}\n"
-           f"* Valor: {discord.utils.escape_markdown(format_brl_display(d['amount']))}\n\n"
-           "Middleman:\n\n"
-           f"* Taxa do MM: {fee_text}\n* Valor Total: R$ {money_text(total_due)}{simulation}")
+        md(f"# {premium.title_text('resumo')}Informações Do Atendimento\n"
+           "* **Participantes:**\n\n"
+           f"* **Vendedor:** <@{d['receiver']}>\n* **Comprador:** <@{d['payer']}>\n\n"
+           "* **Informações:**\n\n"
+           f"* **Item:** {safe_text(d['item'])}\n"
+           f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}\n\n"
+           "* **Middleman:**\n\n"
+           f"* **Taxa do MM:** {fee_text}\n* **Valor Total:** R$ {money_text(total_due)}{simulation}")
     )
 
 
 def confirmation_layout(channel_id):
     return layout(
-        md(f"## {premium.title_text('confirmacao')}Confirmação do Middleman\n"
-           "Para prosseguir com o atendimento, ambas as partes deverão confirmar a solicitação de Middleman."),
+        md(f"# {premium.title_text('confirmacao')}Confirmação do Middleman\n"
+           "> Para prosseguir com o atendimento, ambas as partes deverão confirmar a solicitação de Middleman."),
         discord.ui.ActionRow(
             WorkflowActionButton(channel_id, "confirm_attendance", "Confirmar Solicitação"),
             WorkflowActionButton(channel_id, "cancel_attendance", "Cancelar Solicitação")
@@ -1439,10 +1417,10 @@ def confirmation_layout(channel_id):
 def confirmation_response_layout(user_id, cancelled=False):
     """Resposta separada: a mensagem de confirmação original nunca é editada."""
     if cancelled:
-        return layout(md(f"## {premium.title_text('cancelado')}Solicitação Cancelada\n"
-                         f"<@{user_id}> cancelou a solicitação do Middleman."), colour=0xFF0000)
-    return layout(md(f"## {premium.title_text('confirmado')}Solicitação Confirmada\n"
-                     f"<@{user_id}> confirmou com sucesso a solicitação do Middleman."))
+        return layout(md(f"# {premium.title_text('cancelado')}Solicitação Cancelada\n"
+                         f"> <@{user_id}> cancelou a solicitação do Middleman."), colour=0xFF0000)
+    return layout(md(f"# {premium.title_text('confirmado')}Solicitação Confirmada\n"
+                     f"> <@{user_id}> confirmou com sucesso a solicitação do Middleman."))
 
 
 def keep_confirmation_message(data, message):
@@ -1530,7 +1508,6 @@ async def clear_stage_messages(channel, data):
     data["details_message"] = None
     data["summary_message"] = None
     data["workflow_message"] = None
-    data["conference_message"] = None
     data["amount_warning"] = None
 
 
@@ -1593,7 +1570,7 @@ async def grant_ticket_access(interaction, member):
 
 def participant_added_layout(member):
     return layout(
-        md(f"## {em('pp_participante')}Participante Adicionado\n{member.mention}"),
+        md(f"# {em('pp_participante')}Participante Adicionado\n> {member.mention}"),
         timeout=30
     )
 
@@ -1763,10 +1740,6 @@ async def open_amount_stage(channel, data):
 
 async def open_review_stage(channel, data):
     await clear_stage_messages(channel, data)
-    conference = await send_stage_message_once(
-        channel, data, "review_conference", view=conference_layout(channel.id)
-    )
-    data["conference_message"] = conference
     summary = await send_stage_message_once(
         channel, data, "review_summary", view=summary_layout(channel.id)
     )
@@ -1778,91 +1751,6 @@ async def open_review_stage(channel, data):
     data["workflow_message"] = confirmation
     await track_stage_message(data, summary)
     await track_stage_message(data, confirmation)
-
-
-async def close_conference(channel_id, data):
-    """Negociação confirmada ou cancelada: a conferência fica no canal, sem o botão Editar."""
-    message = data.get("conference_message")
-    if message is None:
-        return
-    data.get("stage_messages", {}).pop(message.id, None)
-    try:
-        await message.edit(view=conference_layout(channel_id, editable=False))
-    except discord.HTTPException:
-        log.exception("Não foi possível atualizar a conferência do ticket %s.", channel_id)
-
-
-class EditDealModal(discord.ui.Modal, title="Editar Informações"):
-    """Cada participante edita o que informou: o vendedor o item, o comprador o valor."""
-    def __init__(self, channel_id, user_id):
-        super().__init__()
-        self.channel_id = channel_id
-        data = negotiations[channel_id]
-        self.item = self.amount = None
-        if user_id == data["receiver"]:
-            self.item = discord.ui.TextInput(label="Item", default=data["item"], max_length=500)
-            self.add_item(self.item)
-        if user_id == data["payer"]:
-            self.amount = discord.ui.TextInput(label="Valor", default=str(data["amount"])[:100], max_length=100)
-            self.add_item(self.amount)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        data = negotiations.get(self.channel_id)
-        if not data or data.get("stage") != "review":
-            return await interaction.response.send_message(
-                "A negociação não pode mais ser editada.", ephemeral=True)
-        mark_ticket_activity(data)
-        changes = {}
-        if self.item is not None:
-            item = self.item.value.strip()
-            if not item:
-                return await interaction.response.send_message("Informe o nome do item.", ephemeral=True)
-            changes["item"] = item[:500]
-        if self.amount is not None:
-            cents = parse_cents(self.amount.value)
-            if not cents:
-                return await interaction.response.send_message(
-                    "**Valor não reconhecido.** Informe apenas o valor, por exemplo: **150,00**", ephemeral=True)
-            changes["amount"] = money_text(Decimal(cents) / 100)
-        changed = any(str(data[key]) != value for key, value in changes.items())
-        # Nada é aguardado entre a checagem da etapa e a gravação: ninguém confirma no meio.
-        data.update(changes)
-        # Quem já tinha confirmado confirmou outros dados.
-        reconfirm = changed and bool(data.get("attendance_confirmed"))
-        if reconfirm:
-            data["attendance_confirmed"].clear()
-        await interaction.response.defer()
-        if not changed:
-            return
-        for message, view in ((data.get("conference_message"), conference_layout(self.channel_id)),
-                              (data.get("summary_message"), summary_layout(self.channel_id))):
-            if message is not None:
-                try:
-                    await message.edit(view=view)
-                except discord.HTTPException:
-                    log.exception("Não foi possível atualizar o ticket %s.", self.channel_id)
-        if reconfirm:
-            notice = await interaction.channel.send(
-                "**As informações foram alteradas.** As duas partes precisam confirmar novamente.")
-            await track_stage_message(data, notice)
-
-
-class EditDealButton(discord.ui.Button):
-    def __init__(self, channel_id):
-        super().__init__(label="Editar", style=discord.ButtonStyle.secondary,
-                         emoji=premium.button_emoji("editar_dado"))
-        self.channel_id = channel_id
-
-    async def callback(self, interaction):
-        data = negotiations.get(self.channel_id)
-        if not data or data.get("stage") != "review":
-            return await interaction.response.send_message(
-                "A negociação não pode mais ser editada.", ephemeral=True)
-        if interaction.user.id not in (data["payer"], data["receiver"]):
-            return await interaction.response.send_message(
-                "Somente o comprador e o vendedor podem editar.", ephemeral=True)
-        mark_ticket_activity(data)
-        await interaction.response.send_modal(EditDealModal(self.channel_id, interaction.user.id))
 
 
 class WorkflowActionButton(discord.ui.Button):
@@ -1908,7 +1796,6 @@ class WorkflowActionButton(discord.ui.Button):
                 keep_confirmation_message(data, interaction.message)
                 await interaction.response.send_message(
                     view=confirmation_response_layout(interaction.user.id, cancelled=True))
-                await close_conference(self.channel_id, data)
                 return
 
             if self.action == "confirm_attendance":
@@ -1921,7 +1808,6 @@ class WorkflowActionButton(discord.ui.Button):
                 await interaction.response.send_message(
                     view=confirmation_response_layout(interaction.user.id))
                 if all_confirmed:
-                    await close_conference(self.channel_id, data)
                     cfg = get_config(interaction.guild.id)
                     await send_log(
                         interaction.guild, cfg,
@@ -1962,7 +1848,7 @@ async def on_message(message):
                         # Texto que não é um valor travava o resumo e não pode virar cobrança.
                         if not data.get("amount_warning"):
                             data["amount_warning"] = await message.channel.send(
-                                "**Valor não reconhecido.** Envie apenas o valor, por exemplo: **150,00**")
+                                "> **Valor não reconhecido.** Envie apenas o valor, por exemplo: **150,00**")
                             await track_stage_message(data, data["amount_warning"])
                     elif amount:
                         data["amount"] = money_text(Decimal(cents) / 100)
@@ -2433,17 +2319,17 @@ async def close_ticket(interaction: discord.Interaction):
 
     # Envia o recibo privado ao criador do ticket e aos participantes (mesmo formato de DM da referência).
     receipt_lines = [
-        f"{em('an_documento')}**Item:** {item[:900]}",
-        f"{em('an_etiqueta')}**Valor:** {format_brl_display(amount)[:900]}",
-        f"{em('an_ingresso')}**Código Do Atendimento:** `{ticket_code}`",
+        f"* {em('an_documento')}**Item:** {item[:900]}",
+        f"* {em('an_etiqueta')}**Valor:** {format_brl_display(amount)[:900]}",
+        f"* {em('an_ingresso')}**Código Do Atendimento:** `{ticket_code}`",
     ]
     for label, uid in (("Comprador", payer_id), ("Vendedor", receiver_id)):
         if uid:
             member = interaction.guild.get_member(uid)
             display = member.name if member else "Usuário Discord"
-            receipt_lines.append(f"{em('an_usuario')}**{label}:** {discord.utils.escape_markdown(display)} (`{uid}`)")
+            receipt_lines.append(f"* {em('an_usuario')}**{label}:** {discord.utils.escape_markdown(display)} (`{uid}`)")
     receipt_view = layout(
-        md(f"## {em('an_ingresso')}Atendimento Concluído"),
+        md(f"# {em('an_ingresso')}Atendimento Concluído"),
         md("\n".join(receipt_lines))
     )
     for uid in participants:
