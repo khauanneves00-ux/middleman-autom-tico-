@@ -1455,14 +1455,11 @@ def summary_layout(channel_id):
     fee_text = f"R$ {money_text(fee_decimal)}" if fee_label.startswith("R$") else fee_label
     return layout(
         md(f"# {premium.title_text('resumo')}Informações Do Atendimento"),
-        discord.ui.Separator(),
         md("## Participantes\n"
            f"* **Vendedor:** <@{d['receiver']}>\n* **Comprador:** <@{d['payer']}>"),
-        discord.ui.Separator(),
         md("## Informações\n"
            f"* **Item:** {safe_text(d['item'])}\n"
            f"* **Valor:** {discord.utils.escape_markdown(format_brl_display(d['amount']))}"),
-        discord.ui.Separator(),
         md("## Middleman\n"
            f"* **Taxa do MM:** {fee_text}\n* **Valor Total:** R$ {money_text(total_due)}")
     )

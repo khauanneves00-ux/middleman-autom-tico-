@@ -285,7 +285,13 @@ class DiscordAndBot(Base):
         self.assertIn("**Status:** Pago", approved)
         self.assertNotIn("QR Code", approved)
         screens = [charge, approved, rendered(ui.andamento_view(row)), rendered(ui.wallet_view(SELLER)),
-                   rendered(ui.withdrawal_request(100, "x"))]
+                   ]
+        request = rendered(ui.withdrawal_request(100))
+        for hidden in (ui.SIM, "Status", "Saque #"):
+            self.assertNotIn(hidden, request)
+        top, container = ui.charge_view(row).to_components()
+        self.assertEqual(top["content"], f"<@{BUYER}>")
+        self.assertNotIn(f"<@{BUYER}>", str(container))
         screens += [rendered(ui.FinanceView(GUILD, section)) for section in ui.SECTIONS]
         ticket = [charge, approved, rendered(ui.andamento_view(row))]
         for screen in ticket:
@@ -634,7 +640,15 @@ class StaffFlows(Base):
         self.assertIn("Solicitar Saque", rendered(view))
         call = self.click(SELLER)
         await ui.start_withdrawal(call, "35,00", "evp", "chave")
-        self.assertIn("Aguardando confirmação", rendered(call.response.send_message.call_args.kwargs["view"]))
+        view = call.response.send_message.call_args.kwargs["view"]
+        self.assertIn("**Valor:** R$ 35,00", rendered(view))
+        confirm = next(i for i in view.walk_children() if getattr(i, "label", "") == "Confirmar")
+        click = self.click(SELLER)
+        await confirm.callback(click)
+        done = rendered(click.response.edit_message.call_args.kwargs["view"])
+        self.assertIn("Saque em Andamento", done)
+        self.assertIn("Seu saque já foi solicitado.", done)
+        self.assertNotIn("35,00", done)
         ui.WithdrawModal(100)  # o formulário do botão monta sem erro
 
 
